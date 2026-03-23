@@ -1,0 +1,285 @@
+/*
+	Simple game about enemies chasing and shooting you in 2D space.
+
+	Original repo: https://github.com/wbogocki/Odin-Play
+
+	To play:
+		- Move with WSAD or arrow keys
+		- Jump with Shift + direction
+*/
+
+package chase_in_space
+
+import "base:runtime"
+import "core:fmt"
+import "core:math/linalg"
+import "vendor:sdl3"
+import "core:c"
+import "core:slice"
+
+Game :: struct {
+	window:         ^sdl3.Window,
+	renderer:       ^sdl3.Renderer,
+	background_texture: ^sdl3.Texture,
+	background:     [][4]u8,
+	keyboard:       []bool,
+	time:           f64,
+	ticktime:       f64,
+	dt_accumulator: f64,
+	entities:       [dynamic]Entity,
+}
+
+EntityType :: enum {
+	PLAYER,
+	ENEMY,
+	PROJECTILE,
+}
+
+Entity :: struct {
+	type:           EntityType,
+	hp:             int,
+	pos:            [2]f32,
+	vel:            [2]f32,
+	reload_counter: f32,
+	bullet_decay:   f32,
+	dash_counter:   f32,
+}
+
+render_entity :: proc(entity: ^Entity, game: ^Game) {
+	switch entity.type {
+	case .PLAYER:
+		sdl3.SetRenderDrawColor(game.renderer, 255, 0, 255, 0)
+		sdl3.RenderRect(
+			game.renderer,
+			&sdl3.FRect{x = entity.pos.x, y = entity.pos.y, w = 10, h = 10},
+		)
+	case .ENEMY:
+		sdl3.SetRenderDrawColor(game.renderer, 0, 255, 255, 0)
+		sdl3.RenderRect(
+			game.renderer,
+			&sdl3.FRect{x = entity.pos.x, y = entity.pos.y, w = 10, h = 10},
+		)
+	case .PROJECTILE:
+		sdl3.SetRenderDrawColor(game.renderer, 0, 255, 255, 0)
+		sdl3.RenderPoint(game.renderer, entity.pos.x, entity.pos.y)
+	}
+}
+
+find_entity :: proc(type: EntityType, game: ^Game) -> ^Entity {
+	for _, i in game.entities {
+		if game.entities[i].type == type {
+			return &game.entities[i]
+		}
+	}
+	return nil
+}
+
+update_entity :: proc(entity: ^Entity, game: ^Game) {
+	dt := f32(game.ticktime)
+	switch entity.type {
+	case .PLAYER:
+		dir := [2]f32{0, 0}
+		if b8(game.keyboard[sdl3.Scancode.UP   ]) | b8(game.keyboard[sdl3.Scancode.W]) { dir.y -= 1 }
+		if b8(game.keyboard[sdl3.Scancode.DOWN ]) | b8(game.keyboard[sdl3.Scancode.S]) { dir.y += 1 }
+		if b8(game.keyboard[sdl3.Scancode.LEFT ]) | b8(game.keyboard[sdl3.Scancode.A]) { dir.x -= 1 }
+		if b8(game.keyboard[sdl3.Scancode.RIGHT]) | b8(game.keyboard[sdl3.Scancode.D]) { dir.x += 1 }
+		dir = linalg.normalize0(dir)
+		entity.pos += dir * 0.2 * dt
+		// Dash
+		if b8(game.keyboard[sdl3.Scancode.LSHIFT]) && entity.dash_counter == 0 && dir != 0 {
+			entity.vel = dir * 5.0
+			entity.dash_counter += 150
+		} else {
+			entity.dash_counter = max(entity.dash_counter - dt, 0)
+		}
+		entity.pos += entity.vel * dt
+		entity.vel -= entity.vel * 0.9999 / dt
+		// Keep it in the map
+		entity.pos.x = clamp(entity.pos.x, 0, 640 - 10)
+		entity.pos.y = clamp(entity.pos.y, 0, 480 - 10)
+		// Paint background around the player.
+		paint_brush(game.background, 800, 800, 600, cast(i32)entity.pos.x, cast(i32)entity.pos.y, 10, [4]u8{ 255, 0, 255, 255 })
+	case .ENEMY:
+		// Towards player
+		player := find_entity(.PLAYER, game)
+		if player == nil { return }
+		dir := player.pos - entity.pos
+		dir = linalg.normalize0(dir)
+		entity.pos += dir * 0.12 * dt
+		// Away from other enemies
+		for _, i in game.entities {
+			if game.entities[i].type == .ENEMY && entity != &game.entities[i] {
+				edir := entity.pos - game.entities[i].pos
+				dis  := linalg.length(edir)
+				if dis > 0 {
+					entity.pos += edir * (1. / (dis * dis)) * 0.1 * dt
+				}
+			}
+		}
+		// Shoot
+		if entity.reload_counter <= 0 {
+			append(
+				&game.entities,
+				Entity{
+					type = .PROJECTILE,
+					pos = entity.pos,
+					vel = 0.5 * dir,
+					hp = 1,
+					bullet_decay = 750,
+				},
+			)
+			entity.reload_counter = 1000
+		} else {
+			entity.reload_counter -= dt
+		}
+	case .PROJECTILE:
+		entity.pos += entity.vel * dt
+		entity.bullet_decay -= 1.0 * dt
+		if entity.bullet_decay < 0 {
+			entity.hp = 0
+		} else {
+			player := find_entity(.PLAYER, game)
+			if player == nil { return }
+			if player.pos.x < entity.pos.x && entity.pos.x < player.pos.x + 10 && player.pos.y < entity.pos.y &&
+			   entity.pos.y < player.pos.y + 10 {
+				player.hp -= 1
+				fmt.printf("HIT (HP: {})\n", player.hp)
+				entity.hp = 0
+			}
+		}
+	}
+}
+
+get_time :: proc() -> f64 {
+	return f64(sdl3.GetPerformanceCounter()) * 1000 / f64(sdl3.GetPerformanceFrequency())
+}
+
+paint_brush :: proc(pixels : [][4]u8, stride, width, height : i32, x, y, r : i32, color : [4]u8) {
+	for dy := -r; dy <= r; dy += 1 {
+		for dx := -r; dx <= r; dx += 1 {
+			if (dx*dx + dy*dy <= r*r) {
+				pixel_x := x + dx
+				pixel_y := y + dy
+				if pixel_x >= 0 && pixel_x < width && pixel_y >= 0 && pixel_y < height {
+					pixels[pixel_y * stride + pixel_x] = color;
+				}
+			}
+		}
+	}
+}
+
+SDL_AppMain :: proc(argc : i32, argv : [^]cstring) {
+	sdl3.EnterAppMainCallbacks(argc, argv, SDL_AppInit, SDL_AppIterate, SDL_AppEvent, SDL_AppQuit)
+}
+
+game : Game
+
+SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) -> sdl3.AppResult {
+	context = runtime.default_context()
+
+	assert(sdl3.Init({ .VIDEO }))
+
+	game.window = sdl3.CreateWindow("Odin Game", 800, 600, {.RESIZABLE})
+	assert(game.window != nil)
+
+	game.renderer = sdl3.CreateRenderer(game.window, "software")
+	assert(game.renderer != nil)
+
+	assert(sdl3.SetRenderVSync(game.renderer, 1))
+
+	// Create the background texture.
+	game.background_texture = sdl3.CreateTexture(game.renderer, .ARGB8888, .STREAMING, 800, 600)
+	assert(game.background_texture != nil)
+
+	game.background = make([][4]u8, 800 * 600)
+
+	// Initialize background with white.
+	slice.fill(game.background, [4]u8 { 255, 255, 255, 255 })
+
+	tickrate := 240.0
+	game.ticktime = 1000.0 / tickrate
+	game.time = get_time()
+	game.entities = make([dynamic]Entity)
+
+	append(&game.entities, Entity{type = .PLAYER, pos = { 50.0, 400.0}, hp = 10})
+	append(&game.entities, Entity{type = .ENEMY , pos = { 50.0,  50.0}, hp =  1})
+	append(&game.entities, Entity{type = .ENEMY , pos = {100.0, 100.0}, hp =  1})
+	append(&game.entities, Entity{type = .ENEMY , pos = {200.0, 200.0}, hp =  1})
+
+	return .CONTINUE
+}
+
+SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
+	context = runtime.default_context()
+
+	time := get_time()
+	game.dt_accumulator += time - game.time
+
+	num_keys : c.int
+	keyboard_state := sdl3.GetKeyboardState(&num_keys)
+	assert(keyboard_state != nil)
+	game.keyboard = keyboard_state[:num_keys]
+	game.time = time
+
+	// Running on the same thread as rendering so in the end still limited by the rendering FPS.
+	for game.dt_accumulator >= game.ticktime {
+		game.dt_accumulator -= game.ticktime
+
+		for _, i in game.entities {
+			update_entity(&game.entities[i], &game)
+		}
+
+		for i := 0; i < len(game.entities); {
+			if game.entities[i].hp <= 0 {
+				ordered_remove(&game.entities, i)
+			} else {
+				i += 1
+			}
+		}
+	}
+
+	// Update the background texture.
+	sdl3.UpdateTexture(game.background_texture, &sdl3.Rect { 0, 0, 800, 600 }, raw_data(game.background), 800*4)
+
+	renderer := game.renderer
+
+	sdl3.SetRenderDrawColor(renderer, 0, 0, 0, 0)
+	sdl3.RenderClear(renderer)
+	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, 800, 600 }, &sdl3.FRect { 0, 0, 800, 600 })
+	for _, i in game.entities {
+		render_entity(&game.entities[i], &game)
+	}
+
+	before := get_time()
+	sdl3.RenderPresent(renderer)
+	after := get_time()
+	elapsed := after - before
+	fmt.printfln("Present: %v ms", elapsed)
+
+	return .CONTINUE
+}
+
+SDL_AppEvent :: proc "cdecl" (appstate : rawptr, event : ^sdl3.Event) -> sdl3.AppResult {
+	#partial switch event.type {
+	case .QUIT:
+		return .SUCCESS
+	case .KEY_DOWN:
+		if event.key.scancode == .ESCAPE {
+			return .SUCCESS
+		}
+	}
+
+	return .CONTINUE
+}
+
+SDL_AppQuit :: proc "cdecl" (appstate : rawptr, result : sdl3.AppResult) {
+	context = runtime.default_context()
+
+	delete(game.entities)
+	sdl3.DestroyRenderer(game.renderer)
+	sdl3.DestroyWindow(game.window)
+}
+
+main :: proc() {
+	sdl3.RunApp(0, nil, SDL_AppMain, nil)
+}
