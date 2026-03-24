@@ -16,6 +16,7 @@ import "core:math/linalg"
 import "vendor:sdl3"
 import "core:c"
 import "core:slice"
+import TIME "core:time"
 
 Game :: struct {
 	window:         ^sdl3.Window,
@@ -27,6 +28,9 @@ Game :: struct {
 	ticktime:       f64,
 	dt_accumulator: f64,
 	entities:       [dynamic]Entity,
+	window_size_valid : bool,
+	render_size : [2]i32,
+	canvas_size : [2]i32,
 }
 
 EntityType :: enum {
@@ -46,22 +50,24 @@ Entity :: struct {
 }
 
 render_entity :: proc(entity: ^Entity, game: ^Game) {
+	fx := cast(f32)game.render_size.x / cast(f32)game.canvas_size.x
+	fy := cast(f32)game.render_size.y / cast(f32)game.canvas_size.y
 	switch entity.type {
 	case .PLAYER:
 		sdl3.SetRenderDrawColor(game.renderer, 255, 0, 255, 0)
 		sdl3.RenderRect(
 			game.renderer,
-			&sdl3.FRect{x = entity.pos.x, y = entity.pos.y, w = 10, h = 10},
+			&sdl3.FRect{x = entity.pos.x * fx, y = entity.pos.y * fy, w = 10, h = 10},
 		)
 	case .ENEMY:
 		sdl3.SetRenderDrawColor(game.renderer, 0, 255, 255, 0)
 		sdl3.RenderRect(
 			game.renderer,
-			&sdl3.FRect{x = entity.pos.x, y = entity.pos.y, w = 10, h = 10},
+			&sdl3.FRect{x = entity.pos.x * fx, y = entity.pos.y * fy, w = 10, h = 10},
 		)
 	case .PROJECTILE:
-		sdl3.SetRenderDrawColor(game.renderer, 0, 255, 255, 0)
-		sdl3.RenderPoint(game.renderer, entity.pos.x, entity.pos.y)
+		sdl3.SetRenderDrawColor(game.renderer, 0, 0, 0, 0)
+		sdl3.RenderPoint(game.renderer, entity.pos.x * fx, entity.pos.y * fy)
 	}
 }
 
@@ -95,10 +101,10 @@ update_entity :: proc(entity: ^Entity, game: ^Game) {
 		entity.pos += entity.vel * dt
 		entity.vel -= entity.vel * 0.9999 / dt
 		// Keep it in the map
-		entity.pos.x = clamp(entity.pos.x, 0, 640 - 10)
-		entity.pos.y = clamp(entity.pos.y, 0, 480 - 10)
+		entity.pos.x = clamp(entity.pos.x, 0, cast(f32)game.canvas_size.x - 10)
+		entity.pos.y = clamp(entity.pos.y, 0, cast(f32)game.canvas_size.y - 10)
 		// Paint background around the player.
-		paint_brush(game.background, 800, 800, 600, cast(i32)entity.pos.x, cast(i32)entity.pos.y, 10, [4]u8{ 255, 0, 255, 255 })
+		paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, 10, [4]u8{ 255, 0, 255, 255 })
 	case .ENEMY:
 		// Towards player
 		player := find_entity(.PLAYER, game)
@@ -187,11 +193,13 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 
 	assert(sdl3.SetRenderVSync(game.renderer, 1))
 
+	game.canvas_size = { 800, 600 }
+
 	// Create the background texture.
-	game.background_texture = sdl3.CreateTexture(game.renderer, .ARGB8888, .STREAMING, 800, 600)
+	game.background_texture = sdl3.CreateTexture(game.renderer, .ARGB8888, .STREAMING, game.canvas_size.x, game.canvas_size.y)
 	assert(game.background_texture != nil)
 
-	game.background = make([][4]u8, 800 * 600)
+	game.background = make([][4]u8, game.canvas_size.x * game.canvas_size.y)
 
 	// Initialize background with white.
 	slice.fill(game.background, [4]u8 { 255, 255, 255, 255 })
@@ -209,11 +217,31 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	return .CONTINUE
 }
 
+iterate_last : f64
+
 SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	context = runtime.default_context()
 
+	if !game.window_size_valid {
+		w, h : c.int
+		assert(sdl3.GetWindowSizeInPixels(game.window, &w, &h))
+		// Resize the viewport.
+		game.render_size = { w, h }
+		game.window_size_valid = true
+	}
+
 	time := get_time()
 	game.dt_accumulator += time - game.time
+
+	if iterate_last != 0 {
+		elapsed_iterate := time - iterate_last
+		if elapsed_iterate < 14 {
+			now := TIME.now()
+			h, m, s := TIME.clock(now)
+			fmt.printfln("%v:%2v:%2v Elapsed (iterate interval): %v", h, m, s, elapsed_iterate)
+		}
+	}
+	iterate_last = time
 
 	num_keys : c.int
 	keyboard_state := sdl3.GetKeyboardState(&num_keys)
@@ -239,13 +267,13 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	}
 
 	// Update the background texture.
-	sdl3.UpdateTexture(game.background_texture, &sdl3.Rect { 0, 0, 800, 600 }, raw_data(game.background), 800*4)
+	sdl3.UpdateTexture(game.background_texture, &sdl3.Rect { 0, 0, game.canvas_size.x, game.canvas_size.y }, raw_data(game.background), game.canvas_size.x*4)
 
 	renderer := game.renderer
 
 	sdl3.SetRenderDrawColor(renderer, 0, 0, 0, 0)
 	sdl3.RenderClear(renderer)
-	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, 800, 600 }, &sdl3.FRect { 0, 0, 800, 600 })
+	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, cast(f32)game.canvas_size.x, cast(f32)game.canvas_size.y }, &sdl3.FRect { 0, 0, cast(f32)game.render_size.x, cast(f32)game.render_size.y })
 	for _, i in game.entities {
 		render_entity(&game.entities[i], &game)
 	}
@@ -254,7 +282,7 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	sdl3.RenderPresent(renderer)
 	after := get_time()
 	elapsed := after - before
-	fmt.printfln("Present: %v ms", elapsed)
+	//fmt.printfln("Present: %v ms", elapsed)
 
 	return .CONTINUE
 }
@@ -267,6 +295,8 @@ SDL_AppEvent :: proc "cdecl" (appstate : rawptr, event : ^sdl3.Event) -> sdl3.Ap
 		if event.key.scancode == .ESCAPE {
 			return .SUCCESS
 		}
+	case .WINDOW_RESIZED:
+		game.window_size_valid = false
 	}
 
 	return .CONTINUE
