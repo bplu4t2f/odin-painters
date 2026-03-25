@@ -27,10 +27,20 @@ Game :: struct {
 	time:           f64,
 	ticktime:       f64,
 	dt_accumulator: f64,
+	players : [dynamic]Player,
 	entities:       [dynamic]Entity,
 	window_size_valid : bool,
 	render_size : [2]i32,
 	canvas_size : [2]i32,
+}
+
+Player :: struct {
+	hp:             int,
+	pos:            [2]f32,
+	vel:            [2]f32,
+	reload_counter: f32,
+	bullet_decay:   f32,
+	dash_counter:   f32,
 }
 
 EntityType :: enum {
@@ -47,6 +57,16 @@ Entity :: struct {
 	reload_counter: f32,
 	bullet_decay:   f32,
 	dash_counter:   f32,
+}
+
+render_player :: proc(entity : ^Player, game : ^Game) {
+	fx := cast(f32)game.render_size.x / cast(f32)game.canvas_size.x
+	fy := cast(f32)game.render_size.y / cast(f32)game.canvas_size.y
+	sdl3.SetRenderDrawColor(game.renderer, 255, 0, 255, 0)
+	sdl3.RenderRect(
+		game.renderer,
+		&sdl3.FRect{x = entity.pos.x * fx, y = entity.pos.y * fy, w = 10, h = 10},
+	)
 }
 
 render_entity :: proc(entity: ^Entity, game: ^Game) {
@@ -78,6 +98,31 @@ find_entity :: proc(type: EntityType, game: ^Game) -> ^Entity {
 		}
 	}
 	return nil
+}
+
+update_player :: proc(entity : ^Player, game : ^Game) {
+	dt := f32(game.ticktime)
+	dir := [2]f32{0, 0}
+	if b8(game.keyboard[sdl3.Scancode.UP   ]) | b8(game.keyboard[sdl3.Scancode.W]) { dir.y -= 1 }
+	if b8(game.keyboard[sdl3.Scancode.DOWN ]) | b8(game.keyboard[sdl3.Scancode.S]) { dir.y += 1 }
+	if b8(game.keyboard[sdl3.Scancode.LEFT ]) | b8(game.keyboard[sdl3.Scancode.A]) { dir.x -= 1 }
+	if b8(game.keyboard[sdl3.Scancode.RIGHT]) | b8(game.keyboard[sdl3.Scancode.D]) { dir.x += 1 }
+	dir = linalg.normalize0(dir)
+	entity.pos += dir * 0.2 * dt
+	// Dash
+	if b8(game.keyboard[sdl3.Scancode.LSHIFT]) && entity.dash_counter == 0 && dir != 0 {
+		entity.vel = dir * 5.0
+		entity.dash_counter += 150
+	} else {
+		entity.dash_counter = max(entity.dash_counter - dt, 0)
+	}
+	entity.pos += entity.vel * dt
+	entity.vel -= entity.vel * 0.9999 / dt
+	// Keep it in the map
+	entity.pos.x = clamp(entity.pos.x, 0, cast(f32)game.canvas_size.x - 10)
+	entity.pos.y = clamp(entity.pos.y, 0, cast(f32)game.canvas_size.y - 10)
+	// Paint background around the player.
+	paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, 10, [4]u8{ 255, 0, 255, 255 })
 }
 
 update_entity :: proc(entity: ^Entity, game: ^Game) {
@@ -207,9 +252,11 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	tickrate := 240.0
 	game.ticktime = 1000.0 / tickrate
 	game.time = get_time()
+	game.players = make([dynamic]Player)
 	game.entities = make([dynamic]Entity)
 
-	append(&game.entities, Entity{type = .PLAYER, pos = { 50.0, 400.0}, hp = 10})
+	append(&game.players, Player{pos = { 50.0, 400.0}, hp = 10})
+
 	append(&game.entities, Entity{type = .ENEMY , pos = { 50.0,  50.0}, hp =  1})
 	append(&game.entities, Entity{type = .ENEMY , pos = {100.0, 100.0}, hp =  1})
 	append(&game.entities, Entity{type = .ENEMY , pos = {200.0, 200.0}, hp =  1})
@@ -257,6 +304,10 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 			update_entity(&game.entities[i], &game)
 		}
 
+		for _, i in game.players {
+			update_player(&game.players[i], &game)
+		}
+
 		for i := 0; i < len(game.entities); {
 			if game.entities[i].hp <= 0 {
 				ordered_remove(&game.entities, i)
@@ -276,6 +327,9 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, cast(f32)game.canvas_size.x, cast(f32)game.canvas_size.y }, &sdl3.FRect { 0, 0, cast(f32)game.render_size.x, cast(f32)game.render_size.y })
 	for _, i in game.entities {
 		render_entity(&game.entities[i], &game)
+	}
+	for _, i in game.players {
+		render_player(&game.players[i], &game)
 	}
 
 	before := get_time()
