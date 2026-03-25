@@ -12,6 +12,7 @@ package chase_in_space
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:math/linalg"
 import "vendor:sdl3"
 import "core:c"
@@ -28,6 +29,7 @@ Game :: struct {
 	ticktime:       f64,
 	dt_accumulator: f64,
 	players : [dynamic]Player,
+	player_configs : [dynamic]Player_Config,
 	entities:       [dynamic]Entity,
 	window_size_valid : bool,
 	render_size : [2]i32,
@@ -37,10 +39,15 @@ Game :: struct {
 Player :: struct {
 	hp:             int,
 	pos:            [2]f32,
-	vel:            [2]f32,
+	direction_deg : f32,
 	reload_counter: f32,
 	bullet_decay:   f32,
 	dash_counter:   f32,
+}
+
+Player_Config :: struct {
+	left_key_scancode, right_key_scancode : sdl3.Scancode,
+	brush_color : [4]u8,
 }
 
 EntityType :: enum {
@@ -59,7 +66,7 @@ Entity :: struct {
 	dash_counter:   f32,
 }
 
-render_player :: proc(entity : ^Player, game : ^Game) {
+render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
 	fx := cast(f32)game.render_size.x / cast(f32)game.canvas_size.x
 	fy := cast(f32)game.render_size.y / cast(f32)game.canvas_size.y
 	sdl3.SetRenderDrawColor(game.renderer, 255, 0, 255, 0)
@@ -100,29 +107,36 @@ find_entity :: proc(type: EntityType, game: ^Game) -> ^Entity {
 	return nil
 }
 
-update_player :: proc(entity : ^Player, game : ^Game) {
+update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
 	dt := f32(game.ticktime)
-	dir := [2]f32{0, 0}
-	if b8(game.keyboard[sdl3.Scancode.UP   ]) | b8(game.keyboard[sdl3.Scancode.W]) { dir.y -= 1 }
-	if b8(game.keyboard[sdl3.Scancode.DOWN ]) | b8(game.keyboard[sdl3.Scancode.S]) { dir.y += 1 }
-	if b8(game.keyboard[sdl3.Scancode.LEFT ]) | b8(game.keyboard[sdl3.Scancode.A]) { dir.x -= 1 }
-	if b8(game.keyboard[sdl3.Scancode.RIGHT]) | b8(game.keyboard[sdl3.Scancode.D]) { dir.x += 1 }
-	dir = linalg.normalize0(dir)
-	entity.pos += dir * 0.2 * dt
-	// Dash
-	if b8(game.keyboard[sdl3.Scancode.LSHIFT]) && entity.dash_counter == 0 && dir != 0 {
-		entity.vel = dir * 5.0
-		entity.dash_counter += 150
-	} else {
-		entity.dash_counter = max(entity.dash_counter - dt, 0)
+	// Keyboard input.
+	change := 0
+	if game.keyboard[player_config.left_key_scancode] { change -= 1 }
+	if game.keyboard[player_config.right_key_scancode] { change += 1 }
+	turn_rate :: 0.2
+	change_deg := dt * turn_rate * cast(f32)change
+	entity.direction_deg += change_deg
+	// Handle directional overflow/underflow.
+	for entity.direction_deg < 0 {
+		entity.direction_deg += 360.0
 	}
-	entity.pos += entity.vel * dt
-	entity.vel -= entity.vel * 0.9999 / dt
-	// Keep it in the map
-	entity.pos.x = clamp(entity.pos.x, 0, cast(f32)game.canvas_size.x - 10)
-	entity.pos.y = clamp(entity.pos.y, 0, cast(f32)game.canvas_size.y - 10)
+	for entity.direction_deg >= 360.0 {
+		entity.direction_deg -= 360.0
+	}
+	// Calculate direction vector
+	dir : [2]f32
+	direction_rad := entity.direction_deg * math.PI / 180.0
+	dir.x = math.cos(direction_rad)
+	dir.y = math.sin(direction_rad)
+	// Move player.
+	speed :: 0.15
+	entity.pos += dir * speed * dt
+	// Keep it in the map.
+	entity.pos.x = clamp(entity.pos.x, 10, cast(f32)game.canvas_size.x - 10)
+	entity.pos.y = clamp(entity.pos.y, 10, cast(f32)game.canvas_size.y - 10)
 	// Paint background around the player.
-	paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, 10, [4]u8{ 255, 0, 255, 255 })
+	brush_color := player_config.brush_color
+	paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, 10, brush_color)
 }
 
 update_entity :: proc(entity: ^Entity, game: ^Game) {
@@ -253,9 +267,20 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	game.ticktime = 1000.0 / tickrate
 	game.time = get_time()
 	game.players = make([dynamic]Player)
+	game.player_configs = make([dynamic]Player_Config)
 	game.entities = make([dynamic]Entity)
 
-	append(&game.players, Player{pos = { 50.0, 400.0}, hp = 10})
+	append(&game.players, Player {pos = { 350.0, 250.0 }, direction_deg = 225.0, hp = 10})
+	append(&game.player_configs, Player_Config { brush_color = { 210, 70, 255, 255 }, left_key_scancode = .A, right_key_scancode = .D})
+
+	append(&game.players, Player {pos = { 450.0, 250.0 }, direction_deg = 315.0, hp = 10})
+	append(&game.player_configs, Player_Config { brush_color = { 40, 200, 255, 255 }, left_key_scancode = .LEFT, right_key_scancode = .RIGHT})
+
+	append(&game.players, Player {pos = { 350.0, 350.0 }, direction_deg = 135.0, hp = 10})
+	append(&game.player_configs, Player_Config { brush_color = { 0, 0, 0, 255 }, left_key_scancode = .J, right_key_scancode = .L})
+
+	append(&game.players, Player {pos = { 450.0, 350.0 }, direction_deg = 45.0, hp = 10})
+	append(&game.player_configs, Player_Config { brush_color = { 255, 200, 40, 255 }, left_key_scancode = .KP_4, right_key_scancode = .KP_6})
 
 	append(&game.entities, Entity{type = .ENEMY , pos = { 50.0,  50.0}, hp =  1})
 	append(&game.entities, Entity{type = .ENEMY , pos = {100.0, 100.0}, hp =  1})
@@ -305,7 +330,7 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 		}
 
 		for _, i in game.players {
-			update_player(&game.players[i], &game)
+			update_player(&game.players[i], &game.player_configs[i], &game)
 		}
 
 		for i := 0; i < len(game.entities); {
@@ -329,7 +354,7 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 		render_entity(&game.entities[i], &game)
 	}
 	for _, i in game.players {
-		render_player(&game.players[i], &game)
+		render_player(&game.players[i], &game.player_configs[i], &game)
 	}
 
 	before := get_time()
