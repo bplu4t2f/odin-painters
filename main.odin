@@ -128,6 +128,8 @@ find_entity :: proc(type: EntityType, game: ^Game) -> ^Entity {
 
 turn_rate_deg_per_ms :: 0.2
 
+brush_radius :: 15
+
 update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
 	if player_config.controller == .Disabled {
 		return
@@ -155,14 +157,41 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 	entity.pos.y = clamp(entity.pos.y, 10, cast(f32)game.canvas_size.y - 10)
 	// Paint background around the player.
 	brush_color := player_config.brush_color
-	paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, 10, brush_color)
+	paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, brush_radius, brush_color)
 }
 
 update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Config, game : ^Game) {
 	dt := game.ticktime
-	start_turn :: proc(player : ^Player) {
-		// Select target direction randomly.
-		player.ai_target_direction_deg = rand.float32_range(0, 360.0)
+	start_turn :: proc(player : ^Player, player_config : ^Player_Config, game : ^Game) {
+		// Choose whether we choose the target direction completely randomly,
+		// or whether we use some strategy.
+		ai_turn_choice :: enum {
+			random,
+			towards_canvas_center,
+		}
+		choice := rand.choice_enum(ai_turn_choice)
+		switch choice {
+			case .random:
+			// Select target direction randomly.
+			player.ai_target_direction_deg = rand.float32_range(0, 360.0)
+			// Only go in random directions for a short time.
+			player.ai_next_decision_time = rand.float64_range(1000, 2000)
+		case .towards_canvas_center:
+			// Move from the current position towards the center of the canvas,
+			// but add a bit of a random angle to it.
+			canvas_center := [2]f32 { cast(f32)game.canvas_size.x / 2.0, cast(f32)game.canvas_size.y / 2.0 }
+			MAX_RANDOM_ANGLE_OFFSET :: 30.0
+			// Calculate angle towards center.
+			dir := canvas_center - player.pos
+			angle_to_center := math.atan2(dir.y, dir.x) * 180.0 / math.PI
+			// Add random offset.
+			angle_offset := rand.float32_range(-MAX_RANDOM_ANGLE_OFFSET, MAX_RANDOM_ANGLE_OFFSET)
+			player.ai_target_direction_deg = angle_to_center + angle_offset
+			// Move longer if we use this strategy.
+			player.ai_next_decision_time = rand.float64_range(2000, 5000)
+		case:
+			unreachable()
+		}
 		player.ai_state = .Turn
 	}
 	switch player.ai_state {
@@ -171,7 +200,7 @@ update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Co
 		player.ai_state = .Straight
 	case .Straight:
 		if player.ai_next_decision_time <= 0 {
-			start_turn(player)
+			start_turn(player, player_config, game)
 		} else {
 			player.ai_next_decision_time -= dt
 		}
@@ -185,14 +214,13 @@ update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Co
 			// Turn completed.
 			player.ai_state = .Wiggle
 			player.ai_wiggle_phase = 0
-			player.ai_next_decision_time = rand.float64_range(2000, 5000)
 		} else {
 			player.direction_deg += diff_deg
 		}
 	case .Wiggle:
 		if player.ai_next_decision_time <= 0 {
 			// Make next AI decision.
-			start_turn(player)
+			start_turn(player, player_config, game)
 		} else {
 			// Continue current AI decision.
 			WIGGLE_PERIOD :: 1000.0
