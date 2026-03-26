@@ -14,6 +14,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
+import "core:math/rand"
 import "vendor:sdl3"
 import "core:c"
 import "core:slice"
@@ -43,11 +44,29 @@ Player :: struct {
 	reload_counter: f32,
 	bullet_decay:   f32,
 	dash_counter:   f32,
+	ai_state : Player_AI_State,
+	ai_wiggle_phase : f64,
+	ai_next_decision_time : f64,
+	ai_target_direction_deg : f32,
+}
+
+Player_AI_State :: enum {
+	Idle,
+	Straight,
+	Turn,
+	Wiggle,
 }
 
 Player_Config :: struct {
+	controller : Player_Controller,
 	left_key_scancode, right_key_scancode : sdl3.Scancode,
 	brush_color : [4]u8,
+}
+
+Player_Controller :: enum {
+	Disabled,
+	Player,
+	Computer,
 }
 
 EntityType :: enum {
@@ -107,21 +126,21 @@ find_entity :: proc(type: EntityType, game: ^Game) -> ^Entity {
 	return nil
 }
 
+turn_rate_deg_per_ms :: 0.2
+
 update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
+	if player_config.controller == .Disabled {
+		return
+	}
 	dt := f32(game.ticktime)
 	// Keyboard input.
-	change := 0
-	if game.keyboard[player_config.left_key_scancode] { change -= 1 }
-	if game.keyboard[player_config.right_key_scancode] { change += 1 }
-	turn_rate :: 0.2
-	change_deg := dt * turn_rate * cast(f32)change
-	entity.direction_deg += change_deg
-	// Handle directional overflow/underflow.
-	for entity.direction_deg < 0 {
-		entity.direction_deg += 360.0
-	}
-	for entity.direction_deg >= 360.0 {
-		entity.direction_deg -= 360.0
+	if player_config.controller == .Player {
+		change := 0
+		if game.keyboard[player_config.left_key_scancode] { change -= 1 }
+		if game.keyboard[player_config.right_key_scancode] { change += 1 }
+		apply_directional_input(entity, change, dt)
+	} else if player_config.controller == .Computer {
+		update_ai_controlled_player(entity, player_config, game)
 	}
 	// Calculate direction vector
 	dir : [2]f32
@@ -137,6 +156,70 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 	// Paint background around the player.
 	brush_color := player_config.brush_color
 	paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, 10, brush_color)
+}
+
+update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Config, game : ^Game) {
+	dt := game.ticktime
+	start_turn :: proc(player : ^Player) {
+		// Select target direction randomly.
+		player.ai_target_direction_deg = rand.float32_range(0, 360.0)
+		player.ai_state = .Turn
+	}
+	switch player.ai_state {
+	case .Idle:
+		player.ai_next_decision_time = rand.float64_range(1000, 2500)
+		player.ai_state = .Straight
+	case .Straight:
+		if player.ai_next_decision_time <= 0 {
+			start_turn(player)
+		} else {
+			player.ai_next_decision_time -= dt
+		}
+	case .Turn:
+		diff_deg := player.ai_target_direction_deg - player.direction_deg
+		max_diff_deg := cast(f32)(turn_rate_deg_per_ms * dt)
+		diff_deg = clamp(diff_deg, -max_diff_deg, max_diff_deg)
+		TURN_COMPLETION_EPSILON :: 0.01
+		if abs(diff_deg) < TURN_COMPLETION_EPSILON {
+			fmt.println("Turn completed.")
+			// Turn completed.
+			player.ai_state = .Wiggle
+			player.ai_wiggle_phase = 0
+			player.ai_next_decision_time = rand.float64_range(2000, 5000)
+		} else {
+			player.direction_deg += diff_deg
+		}
+	case .Wiggle:
+		if player.ai_next_decision_time <= 0 {
+			// Make next AI decision.
+			start_turn(player)
+		} else {
+			// Continue current AI decision.
+			WIGGLE_PERIOD :: 1000.0
+			wiggle_phase := math.mod(player.ai_wiggle_phase, WIGGLE_PERIOD)
+			if wiggle_phase < WIGGLE_PERIOD / 2.0 {
+				// Wiggle left
+				apply_directional_input(player, -1, cast(f32)dt)
+			} else {
+				// Wiggle right
+				apply_directional_input(player, 1, cast(f32)dt)
+			}
+			player.ai_next_decision_time -= dt
+			player.ai_wiggle_phase += dt
+		}
+	}
+}
+
+apply_directional_input :: proc(player : ^Player, change : int, dt : f32) {
+	change_deg := dt * turn_rate_deg_per_ms * cast(f32)change
+	player.direction_deg += change_deg
+	// Handle directional overflow/underflow.
+	for player.direction_deg < 0 {
+		player.direction_deg += 360.0
+	}
+	for player.direction_deg >= 360.0 {
+		player.direction_deg -= 360.0
+	}
 }
 
 update_entity :: proc(entity: ^Entity, game: ^Game) {
@@ -244,7 +327,10 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 
 	assert(sdl3.Init({ .VIDEO }))
 
-	game.window = sdl3.CreateWindow("Odin Game", 800, 600, {.RESIZABLE})
+	window_w :: 800
+	window_h :: 600
+
+	game.window = sdl3.CreateWindow("Odin Game", window_w, window_h, {.RESIZABLE})
 	assert(game.window != nil)
 
 	game.renderer = sdl3.CreateRenderer(game.window, "software")
@@ -252,7 +338,7 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 
 	assert(sdl3.SetRenderVSync(game.renderer, 1))
 
-	game.canvas_size = { 800, 600 }
+	game.canvas_size = { window_w, window_h }
 
 	// Create the background texture.
 	game.background_texture = sdl3.CreateTexture(game.renderer, .ARGB8888, .STREAMING, game.canvas_size.x, game.canvas_size.y)
@@ -270,17 +356,17 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	game.player_configs = make([dynamic]Player_Config)
 	game.entities = make([dynamic]Entity)
 
-	append(&game.players, Player {pos = { 350.0, 250.0 }, direction_deg = 225.0, hp = 10})
-	append(&game.player_configs, Player_Config { brush_color = { 210, 70, 255, 255 }, left_key_scancode = .A, right_key_scancode = .D})
+	append(&game.players, Player { pos = { 350.0, 250.0 }, direction_deg = 225.0, hp = 10 })
+	append(&game.player_configs, Player_Config { controller = .Player, brush_color = { 210, 70, 255, 255 }, left_key_scancode = .A, right_key_scancode = .D })
 
-	append(&game.players, Player {pos = { 450.0, 250.0 }, direction_deg = 315.0, hp = 10})
-	append(&game.player_configs, Player_Config { brush_color = { 40, 200, 255, 255 }, left_key_scancode = .LEFT, right_key_scancode = .RIGHT})
+	append(&game.players, Player { pos = { 450.0, 250.0 }, direction_deg = 315.0, hp = 10 })
+	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 40, 200, 255, 255 }, left_key_scancode = .LEFT, right_key_scancode = .RIGHT })
 
-	append(&game.players, Player {pos = { 350.0, 350.0 }, direction_deg = 135.0, hp = 10})
-	append(&game.player_configs, Player_Config { brush_color = { 0, 0, 0, 255 }, left_key_scancode = .J, right_key_scancode = .L})
+	append(&game.players, Player { pos = { 350.0, 350.0 }, direction_deg = 135.0, hp = 10 })
+	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 0, 0, 0, 255 }, left_key_scancode = .J, right_key_scancode = .L })
 
-	append(&game.players, Player {pos = { 450.0, 350.0 }, direction_deg = 45.0, hp = 10})
-	append(&game.player_configs, Player_Config { brush_color = { 255, 200, 40, 255 }, left_key_scancode = .KP_4, right_key_scancode = .KP_6})
+	append(&game.players, Player { pos = { 450.0, 350.0 }, direction_deg = 45.0, hp = 10 })
+	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 255, 200, 40, 255 }, left_key_scancode = .KP_4, right_key_scancode = .KP_6 })
 
 	append(&game.entities, Entity{type = .ENEMY , pos = { 50.0,  50.0}, hp =  1})
 	append(&game.entities, Entity{type = .ENEMY , pos = {100.0, 100.0}, hp =  1})
