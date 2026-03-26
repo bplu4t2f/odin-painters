@@ -40,6 +40,7 @@ Game :: struct {
 Player :: struct {
 	hp:             int,
 	pos:            [2]f32,
+	render_pos :    [2]f32,
 	direction_deg : f32,
 	reload_counter: f32,
 	bullet_decay:   f32,
@@ -48,6 +49,8 @@ Player :: struct {
 	ai_wiggle_phase : f64,
 	ai_next_decision_time : f64,
 	ai_target_direction_deg : f32,
+	collision_active : bool,
+	collision_progress : f32, // 0..1
 }
 
 Player_AI_State :: enum {
@@ -85,13 +88,24 @@ Entity :: struct {
 	dash_counter:   f32,
 }
 
-render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
-	fx := cast(f32)game.render_size.x / cast(f32)game.canvas_size.x
-	fy := cast(f32)game.render_size.y / cast(f32)game.canvas_size.y
-	sdl3.SetRenderDrawColor(game.renderer, 255, 0, 255, 0)
-	sdl3.RenderRect(
+render_brush_shadow :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
+	// Placeholder
+	sdl3.SetRenderDrawColor(game.renderer, 0, 0, 0, 127)
+	sdl3.SetRenderDrawBlendMode(game.renderer, { .BLEND })
+	sdl3.RenderFillRect(
 		game.renderer,
-		&sdl3.FRect{x = entity.pos.x * fx, y = entity.pos.y * fy, w = 10, h = 10},
+		&sdl3.FRect { x = entity.render_pos.x - 16, y = entity.render_pos.y, w = 32, h = 16 },
+	)
+}
+
+render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
+	entity.render_pos = entity.pos * linalg.array_cast(game.render_size, f32) / linalg.array_cast(game.canvas_size, f32)
+	render_brush_shadow(entity, player_config, game)
+	sdl3.RenderTexture(
+		game.renderer,
+		brush_texture,
+		nil,
+		&sdl3.FRect { entity.render_pos.x - 16, entity.render_pos.y - 16, 32, 32 }
 	)
 }
 
@@ -127,8 +141,8 @@ find_entity :: proc(type: EntityType, game: ^Game) -> ^Entity {
 }
 
 turn_rate_deg_per_ms :: 0.2
-
-brush_radius :: 15
+base_speed :: 0.17
+brush_radius :: 18
 
 update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
 	if player_config.controller == .Disabled {
@@ -150,11 +164,52 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 	dir.x = math.cos(direction_rad)
 	dir.y = math.sin(direction_rad)
 	// Move player.
-	speed :: 0.15
+	speed : f32 = base_speed
+	if entity.collision_active {
+		speed *= 0.25
+	}
 	entity.pos += dir * speed * dt
 	// Keep it in the map.
 	entity.pos.x = clamp(entity.pos.x, 10, cast(f32)game.canvas_size.x - 10)
 	entity.pos.y = clamp(entity.pos.y, 10, cast(f32)game.canvas_size.y - 10)
+	// Update collision
+	if entity.collision_active {
+		// Continue collision.
+		collision_speed_progress_per_ms :: 0.001
+		entity.collision_progress += dt * collision_speed_progress_per_ms
+		if entity.collision_progress >= 1.0 {
+			// Collision has "completed".
+			entity.collision_active = false
+		}
+	}
+	// Check for collision with other players.
+	if !entity.collision_active {
+		for &candidate, i in game.players {
+			if &candidate == entity { continue }
+			if candidate.collision_active { continue } // Candidate is already colliding.
+			collision_distance_squared : f32 = 4 * brush_radius * brush_radius
+			d := candidate.pos - entity.pos
+			distance_squared := d.x * d.x + d.y * d.y
+			if distance_squared < collision_distance_squared {
+				// Activate collision.
+				entity.collision_active = true
+				entity.collision_progress = 0
+				candidate.collision_active = true
+				candidate.collision_progress = 0
+				// Immediately set the direction of both players away from the contact point.
+				entity.direction_deg = math.atan2(d.y, d.x) * 180.0 / math.PI + 180.0
+				for entity.direction_deg >= 360.0 {
+					entity.direction_deg -= 360.0
+				}
+				candidate.direction_deg = entity.direction_deg + 180.0
+				for candidate.direction_deg >= 360.0 {
+					candidate.direction_deg -= 360.0
+				}
+				// TODO: Collision effect.
+				// TODO: Break out of the candidate loop?
+			}
+		}
+	}
 	// Paint background around the player.
 	brush_color := player_config.brush_color
 	paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, brush_radius, brush_color)
@@ -348,6 +403,7 @@ SDL_AppMain :: proc(argc : i32, argv : [^]cstring) {
 	sdl3.EnterAppMainCallbacks(argc, argv, SDL_AppInit, SDL_AppIterate, SDL_AppEvent, SDL_AppQuit)
 }
 
+brush_texture : ^sdl3.Texture
 game : Game
 
 SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) -> sdl3.AppResult {
@@ -361,8 +417,12 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	game.window = sdl3.CreateWindow("Odin Game", window_w, window_h, {.RESIZABLE})
 	assert(game.window != nil)
 
+	brush_surface := sdl3.LoadPNG("brush32.png")
+
 	game.renderer = sdl3.CreateRenderer(game.window, "software")
 	assert(game.renderer != nil)
+
+	brush_texture = sdl3.CreateTextureFromSurface(game.renderer, brush_surface)
 
 	assert(sdl3.SetRenderVSync(game.renderer, 1))
 
@@ -391,10 +451,15 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 40, 200, 255, 255 }, left_key_scancode = .LEFT, right_key_scancode = .RIGHT })
 
 	append(&game.players, Player { pos = { 350.0, 350.0 }, direction_deg = 135.0, hp = 10 })
-	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 0, 0, 0, 255 }, left_key_scancode = .J, right_key_scancode = .L })
+	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 220, 100, 150, 255 }, left_key_scancode = .J, right_key_scancode = .L })
 
 	append(&game.players, Player { pos = { 450.0, 350.0 }, direction_deg = 45.0, hp = 10 })
 	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 255, 200, 40, 255 }, left_key_scancode = .KP_4, right_key_scancode = .KP_6 })
+
+	// game.player_configs[0].brush_color = { 40, 30, 200, 255 }
+	// game.player_configs[1].brush_color = { 220, 80, 40, 255 }
+	// game.player_configs[2].brush_color = { 0, 0, 0, 255 }
+	// game.player_configs[3].brush_color = { 0, 100, 255, 255 }
 
 	append(&game.entities, Entity{type = .ENEMY , pos = { 50.0,  50.0}, hp =  1})
 	append(&game.entities, Entity{type = .ENEMY , pos = {100.0, 100.0}, hp =  1})
