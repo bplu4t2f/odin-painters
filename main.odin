@@ -94,20 +94,20 @@ Entity :: struct {
 	dash_counter:   f32,
 }
 
-render_brush_shadow :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
+render_brush_shadow :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game, shadow_size_factor : f32) {
 	// Placeholder
 	sdl3.SetRenderDrawColor(game.renderer, 0, 0, 0, 127)
 	sdl3.SetRenderDrawBlendMode(game.renderer, { .BLEND })
 	sdl3.RenderFillRect(
 		game.renderer,
-		&sdl3.FRect { x = entity.render_pos.x - 16, y = entity.render_pos.y, w = 32, h = 16 },
+		&sdl3.FRect { x = entity.render_pos.x - 16 * shadow_size_factor, y = entity.render_pos.y, w = 32 * shadow_size_factor, h = 16 * shadow_size_factor },
 	)
 }
 
 render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
 	entity.render_pos = entity.pos * linalg.array_cast(game.render_size, f32) / linalg.array_cast(game.canvas_size, f32)
-	// Shadow first.
-	render_brush_shadow(entity, player_config, game)
+	// The shadow gets smaller when we're in the bouncing state.
+	shadow_size_factor : f32 = 1.0
 	// Offset y coordinate if player is currently bouncing.
 	y_offset : f32 = 0
 	if entity.collision_state == .bouncing {
@@ -117,7 +117,11 @@ render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 		bounce_amount := math.sin(bounce_phase) // range 0 .. 1
 		bounce_height_px :: -100
 		y_offset = bounce_height_px * bounce_amount // range 0 .. bounce_height_px
+		shadow_preak_size_reduction :: 0.5
+		shadow_size_factor = 1.0 - bounce_amount * shadow_preak_size_reduction
 	}
+	// Shadow first.
+	render_brush_shadow(entity, player_config, game, shadow_size_factor)
 	sdl3.RenderTexture(
 		game.renderer,
 		brush_texture,
