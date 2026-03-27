@@ -49,8 +49,14 @@ Player :: struct {
 	ai_wiggle_phase : f64,
 	ai_next_decision_time : f64,
 	ai_target_direction_deg : f32,
-	collision_active : bool,
+	collision_state : Collision_State,
 	collision_progress : f32, // 0..1
+}
+
+Collision_State :: enum {
+	none,
+	bouncing,
+	recovering,
 }
 
 Player_AI_State :: enum {
@@ -100,12 +106,23 @@ render_brush_shadow :: proc(entity : ^Player, player_config : ^Player_Config, ga
 
 render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
 	entity.render_pos = entity.pos * linalg.array_cast(game.render_size, f32) / linalg.array_cast(game.canvas_size, f32)
+	// Shadow first.
 	render_brush_shadow(entity, player_config, game)
+	// Offset y coordinate if player is currently bouncing.
+	y_offset : f32 = 0
+	if entity.collision_state == .bouncing {
+		// Scale the bounce phase from 0 .. 1 to 0 .. PI so that
+		// we can use it as argument for sin.
+		bounce_phase := entity.collision_progress * math.PI
+		bounce_amount := math.sin(bounce_phase) // range 0 .. 1
+		bounce_height_px :: -100
+		y_offset = bounce_height_px * bounce_amount // range 0 .. bounce_height_px
+	}
 	sdl3.RenderTexture(
 		game.renderer,
 		brush_texture,
 		nil,
-		&sdl3.FRect { entity.render_pos.x - 16, entity.render_pos.y - 16, 32, 32 }
+		&sdl3.FRect { entity.render_pos.x - 16, entity.render_pos.y - 16 + y_offset, 32, 32 }
 	)
 }
 
@@ -140,8 +157,8 @@ find_entity :: proc(type: EntityType, game: ^Game) -> ^Entity {
 	return nil
 }
 
-turn_rate_deg_per_ms :: 0.2
-base_speed :: 0.17
+turn_rate_deg_per_ms :: 0.18
+base_speed :: 0.15
 brush_radius :: 18
 
 update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
@@ -150,13 +167,15 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 	}
 	dt := f32(game.ticktime)
 	// Keyboard input.
-	if player_config.controller == .Player {
-		change := 0
-		if game.keyboard[player_config.left_key_scancode] { change -= 1 }
-		if game.keyboard[player_config.right_key_scancode] { change += 1 }
-		apply_directional_input(entity, change, dt)
-	} else if player_config.controller == .Computer {
-		update_ai_controlled_player(entity, player_config, game)
+	if entity.collision_state != .bouncing {
+		if player_config.controller == .Player {
+			change := 0
+			if game.keyboard[player_config.left_key_scancode] { change -= 1 }
+			if game.keyboard[player_config.right_key_scancode] { change += 1 }
+			apply_directional_input(entity, change, dt)
+		} else if player_config.controller == .Computer {
+			update_ai_controlled_player(entity, player_config, game)
+		}
 	}
 	// Calculate direction vector
 	dir : [2]f32
@@ -165,7 +184,7 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 	dir.y = math.sin(direction_rad)
 	// Move player.
 	speed : f32 = base_speed
-	if entity.collision_active {
+	if entity.collision_state == .recovering {
 		speed *= 0.25
 	}
 	entity.pos += dir * speed * dt
@@ -173,28 +192,37 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 	entity.pos.x = clamp(entity.pos.x, 10, cast(f32)game.canvas_size.x - 10)
 	entity.pos.y = clamp(entity.pos.y, 10, cast(f32)game.canvas_size.y - 10)
 	// Update collision
-	if entity.collision_active {
+	#partial switch entity.collision_state {
+	case .bouncing:
 		// Continue collision.
-		collision_speed_progress_per_ms :: 0.001
-		entity.collision_progress += dt * collision_speed_progress_per_ms
+		collision_bounce_time_ms :: 1000.0
+		entity.collision_progress += dt / collision_bounce_time_ms
+		if entity.collision_progress >= 1.0 {
+			// Bounce has completed - go to recovery.
+			entity.collision_progress = 0
+			entity.collision_state = .recovering
+		}
+	case .recovering:
+		collision_recovery_time_ms :: 2000.0
+		entity.collision_progress += dt / collision_recovery_time_ms
 		if entity.collision_progress >= 1.0 {
 			// Collision has "completed".
-			entity.collision_active = false
+			entity.collision_state = .none
 		}
 	}
 	// Check for collision with other players.
-	if !entity.collision_active {
+	if entity.collision_state != .bouncing {
 		for &candidate, i in game.players {
 			if &candidate == entity { continue }
-			if candidate.collision_active { continue } // Candidate is already colliding.
+			if candidate.collision_state == .bouncing { continue } // Candidate is already colliding.
 			collision_distance_squared : f32 = 4 * brush_radius * brush_radius
 			d := candidate.pos - entity.pos
 			distance_squared := d.x * d.x + d.y * d.y
 			if distance_squared < collision_distance_squared {
 				// Activate collision.
-				entity.collision_active = true
+				entity.collision_state = .bouncing
 				entity.collision_progress = 0
-				candidate.collision_active = true
+				candidate.collision_state = .bouncing
 				candidate.collision_progress = 0
 				// Immediately set the direction of both players away from the contact point.
 				entity.direction_deg = math.atan2(d.y, d.x) * 180.0 / math.PI + 180.0
@@ -211,8 +239,10 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 		}
 	}
 	// Paint background around the player.
-	brush_color := player_config.brush_color
-	paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, brush_radius, brush_color)
+	if entity.collision_state != .bouncing {
+		brush_color := player_config.brush_color
+		paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, brush_radius, brush_color)
+	}
 }
 
 update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Config, game : ^Game) {
