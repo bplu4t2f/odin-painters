@@ -104,6 +104,9 @@ render_brush_shadow :: proc(entity : ^Player, player_config : ^Player_Config, ga
 	)
 }
 
+arrow_blink_period_ms :: 500
+arrow_distance_from_brush :: 20
+
 render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
 	entity.render_pos = entity.pos * linalg.array_cast(game.render_size, f32) / linalg.array_cast(game.canvas_size, f32)
 	// The shadow gets smaller when we're in the bouncing state.
@@ -128,6 +131,24 @@ render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 		nil,
 		&sdl3.FRect { entity.render_pos.x - 16, entity.render_pos.y - 16 + y_offset, 32, 32 }
 	)
+	if entity.collision_state != .bouncing {
+		// Draw directional arrow.
+		// Figure out the blink phase first.
+		blink_phase := math.mod(game.time, arrow_blink_period_ms)
+		source_rect : sdl3.FRect = ---
+		if blink_phase < arrow_blink_period_ms / 2 {
+			source_rect = { 0, 0, 32, 32 }
+		} else {
+			source_rect = { 32, 0, 32, 32 }
+		}
+		// Calculate the target rectangle.
+		angle_rad := entity.direction_deg * math.PI / 180.0
+		arrow_target_size :: 22.0
+		arrow_pos_x := entity.render_pos.x + math.cos(angle_rad) * arrow_distance_from_brush - arrow_target_size / 2
+		arrow_pos_y := entity.render_pos.y + math.sin(angle_rad) * arrow_distance_from_brush - arrow_target_size / 2
+		dest_rect := sdl3.FRect { arrow_pos_x, arrow_pos_y, arrow_target_size, arrow_target_size }
+		sdl3.RenderTextureRotated(game.renderer, arrow_texture, &source_rect, &dest_rect, cast(f64)entity.direction_deg, &sdl3.FPoint { arrow_target_size / 2, arrow_target_size / 2 }, .NONE)
+	}
 }
 
 render_entity :: proc(entity: ^Entity, game: ^Game) {
@@ -438,6 +459,7 @@ SDL_AppMain :: proc(argc : i32, argv : [^]cstring) {
 }
 
 brush_texture : ^sdl3.Texture
+arrow_texture : ^sdl3.Texture
 game : Game
 
 SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) -> sdl3.AppResult {
@@ -452,11 +474,17 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	assert(game.window != nil)
 
 	brush_surface := sdl3.LoadPNG("brush32.png")
+	assert(brush_surface != nil)
+	arrow_surface := sdl3.LoadPNG("arrow32.png")
+	assert(arrow_surface != nil)
 
 	game.renderer = sdl3.CreateRenderer(game.window, "software")
 	assert(game.renderer != nil)
 
 	brush_texture = sdl3.CreateTextureFromSurface(game.renderer, brush_surface)
+	assert(brush_texture != nil)
+	arrow_texture = sdl3.CreateTextureFromSurface(game.renderer, arrow_surface)
+	assert(arrow_texture != nil)
 
 	assert(sdl3.SetRenderVSync(game.renderer, 1))
 
