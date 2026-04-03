@@ -10,6 +10,7 @@
 
 package chase_in_space
 
+import "vendor:sdl3/ttf"
 import "base:runtime"
 import "core:fmt"
 import "core:math"
@@ -25,6 +26,7 @@ Game :: struct {
 	renderer:       ^sdl3.Renderer,
 	background_texture: ^sdl3.Texture,
 	background:     [][4]u8,
+	text_engine : ^ttf.TextEngine,
 	keyboard:       []bool,
 	time:           f64,
 	ticktime:       f64,
@@ -32,15 +34,19 @@ Game :: struct {
 	players : [dynamic]Player,
 	player_configs : [dynamic]Player_Config,
 	entities:       [dynamic]Entity,
+	window_size : [2]i32,
 	window_size_valid : bool,
-	render_size : [2]i32,
 	canvas_size : [2]i32,
+	canvas_render_size : [2]i32,
 }
 
 Player :: struct {
 	hp:             int,
 	pos:            [2]f32,
 	render_pos :    [2]f32,
+	// Total amount of coverage this player currently has on the canvas.
+	coverage_score : i32,
+	text : ^ttf.Text,
 	direction_deg : f32,
 	reload_counter: f32,
 	bullet_decay:   f32,
@@ -108,7 +114,7 @@ arrow_blink_period_ms :: 500
 arrow_distance_from_brush :: 20
 
 render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
-	entity.render_pos = entity.pos * linalg.array_cast(game.render_size, f32) / linalg.array_cast(game.canvas_size, f32)
+	entity.render_pos = entity.pos * linalg.array_cast(game.canvas_render_size, f32) / linalg.array_cast(game.canvas_size, f32)
 	// The shadow gets smaller when we're in the bouncing state.
 	shadow_size_factor : f32 = 1.0
 	// Offset y coordinate if player is currently bouncing.
@@ -152,8 +158,8 @@ render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 }
 
 render_entity :: proc(entity: ^Entity, game: ^Game) {
-	fx := cast(f32)game.render_size.x / cast(f32)game.canvas_size.x
-	fy := cast(f32)game.render_size.y / cast(f32)game.canvas_size.y
+	fx := cast(f32)game.canvas_render_size.x / cast(f32)game.canvas_size.x
+	fy := cast(f32)game.canvas_render_size.y / cast(f32)game.canvas_size.y
 	switch entity.type {
 	case .PLAYER:
 		sdl3.SetRenderDrawColor(game.renderer, 255, 0, 255, 0)
@@ -180,6 +186,35 @@ find_entity :: proc(type: EntityType, game: ^Game) -> ^Entity {
 		}
 	}
 	return nil
+}
+
+render_sidebar :: proc(game : ^Game) {
+	renderer := game.renderer
+	rect := sdl3.FRect {
+		x = cast(f32)(game.window_size.x - SIDEBAR_WIDTH),
+		y = 0,
+		w = SIDEBAR_WIDTH,
+		h = cast(f32)game.window_size.y
+	}
+	sdl3.SetRenderDrawColor(game.renderer, 100, 90, 80, 255)
+	sdl3.RenderFillRect(game.renderer, &rect)
+
+	for &player, i in game.players {
+		player_config := game.player_configs[i]
+		y := SIDEBAR_PADDING + i * SIDEBAR_PORTRAIT_WIDTH
+		portrait_rect := sdl3.FRect {
+			x = rect.x + SIDEBAR_PADDING,
+			y = cast(f32)y,
+			w = SIDEBAR_PORTRAIT_WIDTH,
+			h = SIDEBAR_PORTRAIT_WIDTH
+		}
+		sdl3.RenderTexture(game.renderer, portrait1_texture, nil, &portrait_rect)
+		score := player.coverage_score
+		buf : [10]u8
+		s := fmt.bprintf(buf[:], "%v", score)
+		ttf.SetTextString(player.text, cast(cstring)raw_data(s), len(s))
+		ttf.DrawRendererText(player.text, portrait_rect.x, cast(f32)y)
+	}
 }
 
 turn_rate_deg_per_ms :: 0.18
@@ -460,35 +495,34 @@ SDL_AppMain :: proc(argc : i32, argv : [^]cstring) {
 
 brush_texture : ^sdl3.Texture
 arrow_texture : ^sdl3.Texture
+portrait1_texture : ^sdl3.Texture
 game : Game
+
+DEFAULT_CANVAS_WIDTH :: 800
+DEFAULT_CANVAS_HEIGHT :: 600
 
 SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) -> sdl3.AppResult {
 	context = runtime.default_context()
 
 	assert(sdl3.Init({ .VIDEO }))
+	ttf.Init()
 
-	window_w :: 800
-	window_h :: 600
+	window_w :: DEFAULT_CANVAS_WIDTH + SIDEBAR_WIDTH
+	window_h :: DEFAULT_CANVAS_HEIGHT
+
+	game.canvas_size = { DEFAULT_CANVAS_WIDTH, DEFAULT_CANVAS_HEIGHT }
 
 	game.window = sdl3.CreateWindow("Odin Game", window_w, window_h, {.RESIZABLE})
 	assert(game.window != nil)
 
-	brush_surface := sdl3.LoadPNG("brush32.png")
-	assert(brush_surface != nil)
-	arrow_surface := sdl3.LoadPNG("arrow32.png")
-	assert(arrow_surface != nil)
-
 	game.renderer = sdl3.CreateRenderer(game.window, "software")
 	assert(game.renderer != nil)
 
-	brush_texture = sdl3.CreateTextureFromSurface(game.renderer, brush_surface)
-	assert(brush_texture != nil)
-	arrow_texture = sdl3.CreateTextureFromSurface(game.renderer, arrow_surface)
-	assert(arrow_texture != nil)
-
 	assert(sdl3.SetRenderVSync(game.renderer, 1))
 
-	game.canvas_size = { window_w, window_h }
+	brush_texture = load_texture_from_path(game.renderer, "brush32.png")
+	arrow_texture = load_texture_from_path(game.renderer, "arrow32.png")
+	portrait1_texture = load_texture_from_path(game.renderer, "portrait1.png")
 
 	// Create the background texture.
 	game.background_texture = sdl3.CreateTexture(game.renderer, .ARGB8888, .STREAMING, game.canvas_size.x, game.canvas_size.y)
@@ -498,6 +532,13 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 
 	// Initialize background with white.
 	slice.fill(game.background, [4]u8 { 255, 255, 255, 255 })
+
+	// Create text engine.
+	game.text_engine = ttf.CreateRendererTextEngine(game.renderer)
+	assert(game.text_engine != nil)
+	font := ttf.OpenFont("cambriaz.ttf", 24)
+	error := sdl3.GetError()
+	assert(font != nil)
 
 	tickrate := 240.0
 	game.ticktime = 1000.0 / tickrate
@@ -518,6 +559,11 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	append(&game.players, Player { pos = { 450.0, 350.0 }, direction_deg = 45.0, hp = 10 })
 	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 255, 200, 40, 255 }, left_key_scancode = .KP_4, right_key_scancode = .KP_6 })
 
+	for &player in game.players {
+		player.text = ttf.CreateText(game.text_engine, font, "", 0)
+		assert(player.text != nil)
+	}
+
 	// game.player_configs[0].brush_color = { 40, 30, 200, 255 }
 	// game.player_configs[1].brush_color = { 220, 80, 40, 255 }
 	// game.player_configs[2].brush_color = { 0, 0, 0, 255 }
@@ -530,7 +576,19 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	return .CONTINUE
 }
 
+load_texture_from_path :: proc(renderer : ^sdl3.Renderer, path : cstring) -> ^sdl3.Texture {
+	surface := sdl3.LoadPNG(path)
+	assert(surface != nil)
+	texture := sdl3.CreateTextureFromSurface(renderer, surface)
+	assert(texture != nil)
+	return texture
+}
+
 iterate_last : f64
+
+SIDEBAR_PORTRAIT_WIDTH :: 128
+SIDEBAR_PADDING :: 2
+SIDEBAR_WIDTH :: SIDEBAR_PORTRAIT_WIDTH + 2 * SIDEBAR_PADDING
 
 SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	context = runtime.default_context()
@@ -538,8 +596,9 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	if !game.window_size_valid {
 		w, h : c.int
 		assert(sdl3.GetWindowSizeInPixels(game.window, &w, &h))
+		game.window_size = { w, h }
 		// Resize the viewport.
-		game.render_size = { w, h }
+		game.canvas_render_size = { w - SIDEBAR_WIDTH, h }
 		game.window_size_valid = true
 	}
 
@@ -583,6 +642,24 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 		}
 	}
 
+	// Update coverage counters.
+	for &player in game.players {
+		player.coverage_score = 0
+	}
+	for i in 0 ..< game.canvas_size.x * game.canvas_size.y {
+		pixel := game.background[i]
+		determine_player_from_pixel :: proc(game : ^Game, pixel : [4]u8) -> int {
+			for config, i in game.player_configs {
+				if config.brush_color == pixel { return i }
+			}
+			return -1
+		}
+		player_index := determine_player_from_pixel(&game, pixel)
+		if player_index >= 0 {
+			game.players[player_index].coverage_score += 1
+		}
+	}
+
 	// Update the background texture.
 	sdl3.UpdateTexture(game.background_texture, &sdl3.Rect { 0, 0, game.canvas_size.x, game.canvas_size.y }, raw_data(game.background), game.canvas_size.x*4)
 
@@ -590,13 +667,16 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 
 	sdl3.SetRenderDrawColor(renderer, 0, 0, 0, 0)
 	sdl3.RenderClear(renderer)
-	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, cast(f32)game.canvas_size.x, cast(f32)game.canvas_size.y }, &sdl3.FRect { 0, 0, cast(f32)game.render_size.x, cast(f32)game.render_size.y })
+	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, cast(f32)game.canvas_size.x, cast(f32)game.canvas_size.y }, &sdl3.FRect { 0, 0, cast(f32)game.canvas_render_size.x, cast(f32)game.canvas_render_size.y })
 	for _, i in game.entities {
 		render_entity(&game.entities[i], &game)
 	}
 	for _, i in game.players {
 		render_player(&game.players[i], &game.player_configs[i], &game)
 	}
+
+	// Render the sidebar.
+	render_sidebar(&game)
 
 	before := get_time()
 	sdl3.RenderPresent(renderer)
