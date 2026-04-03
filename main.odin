@@ -20,6 +20,7 @@ import "vendor:sdl3"
 import "core:c"
 import "core:slice"
 import TIME "core:time"
+import "core:sort"
 
 Game :: struct {
 	window:         ^sdl3.Window,
@@ -199,21 +200,62 @@ render_sidebar :: proc(game : ^Game) {
 	sdl3.SetRenderDrawColor(game.renderer, 100, 90, 80, 255)
 	sdl3.RenderFillRect(game.renderer, &rect)
 
-	for &player, i in game.players {
-		player_config := game.player_configs[i]
-		y := SIDEBAR_PADDING + i * SIDEBAR_PORTRAIT_WIDTH
+	// Calculate the score of the best player, so that we can determine the score bar size.
+	less :: proc(a : int, b : int, data : rawptr) -> bool {
+		game := cast(^Game)data
+		return game.players[a].coverage_score < game.players[b].coverage_score
+	}
+	indices : [4]int
+	for i in 0 ..< len(indices) {
+		indices[i] = i
+	}
+	slice.sort_by_with_data(indices[:], less, cast(rawptr)game)
+	max_score := game.players[indices[len(game.players)-1]].coverage_score
+	if max_score == 0 {
+		max_score = 1
+	}
+
+	// Render each player.
+	for i in 0 ..< len(indices) {
+		player_index := indices[len(indices) - 1 - i]
+		player := game.players[player_index]
+		player_config := game.player_configs[player_index]
+		y := SIDEBAR_PADDING + i * (SIDEBAR_PORTRAIT_WIDTH + SIDEBAR_SCORE_BAR_HEIGHT + SIDEBAR_PADDING)
+		// Portrait.
 		portrait_rect := sdl3.FRect {
 			x = rect.x + SIDEBAR_PADDING,
 			y = cast(f32)y,
 			w = SIDEBAR_PORTRAIT_WIDTH,
-			h = SIDEBAR_PORTRAIT_WIDTH
+			h = SIDEBAR_PORTRAIT_WIDTH,
 		}
+		sdl3.SetRenderDrawColor(game.renderer, 255, 255, 255, 255)
+		sdl3.RenderFillRect(game.renderer, &portrait_rect)
 		sdl3.RenderTexture(game.renderer, portrait1_texture, nil, &portrait_rect)
+		// Score bar
 		score := player.coverage_score
 		buf : [10]u8
 		s := fmt.bprintf(buf[:], "%v", score)
 		ttf.SetTextString(player.text, cast(cstring)raw_data(s), len(s))
-		ttf.DrawRendererText(player.text, portrait_rect.x, cast(f32)y)
+		score_bar_rect := sdl3.FRect {
+			x = portrait_rect.x,
+			y = portrait_rect.y + SIDEBAR_PORTRAIT_WIDTH,
+			w = SIDEBAR_PORTRAIT_WIDTH,
+			h = SIDEBAR_SCORE_BAR_HEIGHT,
+		}
+		sdl3.SetRenderDrawColor(game.renderer, 0, 0, 0, 255)
+		sdl3.RenderFillRect(game.renderer, &score_bar_rect)
+		// Fill bar based on score percentage.
+		score_percentage := cast(f32)player.coverage_score / cast(f32)max_score
+		filled_bar_part_rect := score_bar_rect
+		filled_bar_part_rect.w = filled_bar_part_rect.w * score_percentage
+		// It's fucked
+		sdl3.SetRenderDrawColor(game.renderer, player_config.brush_color[2], player_config.brush_color[1], player_config.brush_color[0], player_config.brush_color[3])
+		sdl3.RenderFillRect(game.renderer, &filled_bar_part_rect)
+		// The text.
+		ttf.SetTextColor(player.text, 0, 0, 0, 160)
+		ttf.DrawRendererText(player.text, score_bar_rect.x + 2, score_bar_rect.y + 2)
+		ttf.SetTextColor(player.text, 255, 255, 255, 255)
+		ttf.DrawRendererText(player.text, score_bar_rect.x, score_bar_rect.y)
 	}
 }
 
@@ -587,6 +629,7 @@ load_texture_from_path :: proc(renderer : ^sdl3.Renderer, path : cstring) -> ^sd
 iterate_last : f64
 
 SIDEBAR_PORTRAIT_WIDTH :: 128
+SIDEBAR_SCORE_BAR_HEIGHT :: 24
 SIDEBAR_PADDING :: 2
 SIDEBAR_WIDTH :: SIDEBAR_PORTRAIT_WIDTH + 2 * SIDEBAR_PADDING
 
