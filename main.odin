@@ -252,10 +252,20 @@ render_sidebar :: proc(game : ^Game) {
 		sdl3.SetRenderDrawColor(game.renderer, player_config.brush_color[2], player_config.brush_color[1], player_config.brush_color[0], player_config.brush_color[3])
 		sdl3.RenderFillRect(game.renderer, &filled_bar_part_rect)
 		// The text.
+		// Center text horizontally in score_bar_rect.
+		text_w, text_h : c.int
+		font := ttf.GetTextFont(player.text)
+		ascent := ttf.GetFontAscent(font)
+		lineskip := ttf.GetFontLineSkip(font)
+		ttf.GetTextSize(player.text, &text_w, &text_h)
+		text_x := score_bar_rect.x + (score_bar_rect.w - cast(f32)text_w) / 2
+		text_y := score_bar_rect.y - 3
+		// Draw text (shadow first)
+		shadow_offset :: 2
 		ttf.SetTextColor(player.text, 0, 0, 0, 160)
-		ttf.DrawRendererText(player.text, score_bar_rect.x + 2, score_bar_rect.y + 2)
+		ttf.DrawRendererText(player.text, text_x + shadow_offset, text_y + shadow_offset)
 		ttf.SetTextColor(player.text, 255, 255, 255, 255)
-		ttf.DrawRendererText(player.text, score_bar_rect.x, score_bar_rect.y)
+		ttf.DrawRendererText(player.text, text_x, text_y)
 	}
 }
 
