@@ -28,8 +28,10 @@ Game :: struct {
 	background_texture: ^sdl3.Texture,
 	background:     [][4]u8,
 	text_engine : ^ttf.TextEngine,
+	clock_text : ^ttf.Text,
 	keyboard:       []bool,
-	time:           f64,
+	start_time : f64,
+	time:           f64, // Elapsed game time in ms
 	ticktime:       f64,
 	dt_accumulator: f64,
 	players : [dynamic]Player,
@@ -117,6 +119,7 @@ arrow_distance_from_brush :: 20
 
 render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
 	entity.render_pos = entity.pos * linalg.array_cast(game.canvas_render_size, f32) / linalg.array_cast(game.canvas_size, f32)
+	entity.render_pos.y += TOPBAR_HEIGHT
 	// The shadow gets smaller when we're in the bouncing state.
 	shadow_size_factor : f32 = 1.0
 	// Offset y coordinate if player is currently bouncing.
@@ -190,6 +193,47 @@ find_entity :: proc(type: EntityType, game: ^Game) -> ^Entity {
 	return nil
 }
 
+UI_MASK_BACKCOLOR_R :: 100
+UI_MASK_BACKCOLOR_G :: 90
+UI_MASK_BACKCOLOR_B :: 80
+
+render_topbar :: proc(game : ^Game) {
+	renderer := game.renderer
+	topbar_rect := sdl3.FRect {
+		x = 0,
+		y = 0,
+		w = cast(f32)game.canvas_render_size.x,
+		h = TOPBAR_HEIGHT
+	}
+	sdl3.SetRenderDrawColor(game.renderer, UI_MASK_BACKCOLOR_R, UI_MASK_BACKCOLOR_G, UI_MASK_BACKCOLOR_B, 255)
+	sdl3.RenderFillRect(game.renderer, &topbar_rect)
+	remaining_duration := get_remaining_game_duration(game)
+	buf : [20]u8
+	text := format_game_time(buf[:], remaining_duration)
+	ttf.SetTextString(game.clock_text, transmute(cstring)raw_data(text), len(text))
+	w, h : c.int
+	ttf.GetTextSize(game.clock_text, &w, &h)
+	text_x := cast(f32)((game.canvas_render_size.x - w) / 2)
+	text_y := cast(f32)((TOPBAR_HEIGHT - h) / 2)
+	render_text_with_shadow(game.clock_text, text_x, text_y)
+}
+
+get_remaining_game_duration :: proc(game : ^Game) -> TIME.Duration {
+	GAME_TIME_MS :: 90_000
+	game_elapsed_ms := game.time - game.start_time
+	remaining_ms := GAME_TIME_MS - game_elapsed_ms
+	if remaining_ms < 0 {
+		return 0
+	} else {
+		return cast(TIME.Duration)remaining_ms * TIME.Millisecond
+	}
+}
+
+format_game_time :: proc(buf : []u8, duration : TIME.Duration) -> string {
+	hr, min, sec := TIME.clock_from_duration(duration)
+	return fmt.bprintf(buf, "%2v:%2v", min, sec)
+}
+
 render_sidebar :: proc(game : ^Game) {
 	renderer := game.renderer
 	rect := sdl3.FRect {
@@ -198,7 +242,7 @@ render_sidebar :: proc(game : ^Game) {
 		w = SIDEBAR_WIDTH,
 		h = cast(f32)game.window_size.y
 	}
-	sdl3.SetRenderDrawColor(game.renderer, 100, 90, 80, 255)
+	sdl3.SetRenderDrawColor(game.renderer, UI_MASK_BACKCOLOR_R, UI_MASK_BACKCOLOR_G, UI_MASK_BACKCOLOR_B, 255)
 	sdl3.RenderFillRect(game.renderer, &rect)
 
 	// Calculate the score of the best player, so that we can determine the score bar size.
@@ -264,13 +308,18 @@ render_sidebar :: proc(game : ^Game) {
 		ttf.GetTextSize(player.text, &text_w, &text_h)
 		text_x := score_bar_rect.x + (score_bar_rect.w - cast(f32)text_w) / 2
 		text_y := score_bar_rect.y - 3
-		// Draw text (shadow first)
-		shadow_offset :: 1
-		ttf.SetTextColor(player.text, 0, 0, 0, 160)
-		ttf.DrawRendererText(player.text, text_x + shadow_offset, text_y + shadow_offset)
-		ttf.SetTextColor(player.text, 255, 255, 255, 255)
-		ttf.DrawRendererText(player.text, text_x, text_y)
+		// Draw text
+		render_text_with_shadow(player.text, text_x, text_y)
 	}
+}
+
+render_text_with_shadow :: proc(text : ^ttf.Text, x, y : f32) {
+	// Draw text (shadow first)
+	shadow_offset :: 1
+	ttf.SetTextColor(text, 0, 0, 0, 160)
+	ttf.DrawRendererText(text, x + shadow_offset, y + shadow_offset)
+	ttf.SetTextColor(text, 255, 255, 255, 255)
+	ttf.DrawRendererText(text, x, y)
 }
 
 turn_rate_deg_per_ms :: 0.18
@@ -567,7 +616,7 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	ttf.Init()
 
 	window_w :: DEFAULT_CANVAS_WIDTH + SIDEBAR_WIDTH
-	window_h :: DEFAULT_CANVAS_HEIGHT
+	window_h :: TOPBAR_HEIGHT + DEFAULT_CANVAS_HEIGHT
 
 	game.canvas_size = { DEFAULT_CANVAS_WIDTH, DEFAULT_CANVAS_HEIGHT }
 
@@ -608,9 +657,12 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	tickrate := 240.0
 	game.ticktime = 1000.0 / tickrate
 	game.time = get_time()
+	game.start_time = game.time
 	game.players = make([dynamic]Player)
 	game.player_configs = make([dynamic]Player_Config)
 	game.entities = make([dynamic]Entity)
+
+	game.clock_text = ttf.CreateText(game.text_engine, font, "", 0)
 
 	append(&game.players, Player { pos = { 350.0, 250.0 }, direction_deg = 225.0, hp = 10 })
 	append(&game.player_configs, Player_Config { controller = .Player, brush_color = { 255, 70, 210, 255 }, left_key_scancode = .A, right_key_scancode = .D, portrait_texture = portrait1_texture })
@@ -656,6 +708,8 @@ SIDEBAR_SCORE_BAR_HEIGHT :: 24
 SIDEBAR_PADDING :: 2
 SIDEBAR_WIDTH :: SIDEBAR_PORTRAIT_WIDTH + 2 * SIDEBAR_PADDING
 
+TOPBAR_HEIGHT :: 32
+
 SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	context = runtime.default_context()
 
@@ -664,7 +718,7 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 		assert(sdl3.GetWindowSizeInPixels(game.window, &w, &h))
 		game.window_size = { w, h }
 		// Resize the viewport.
-		game.canvas_render_size = { w - SIDEBAR_WIDTH, h }
+		game.canvas_render_size = { w - SIDEBAR_WIDTH, h - TOPBAR_HEIGHT }
 		game.window_size_valid = true
 	}
 
@@ -729,17 +783,21 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	// Update the background texture.
 	sdl3.UpdateTexture(game.background_texture, &sdl3.Rect { 0, 0, game.canvas_size.x, game.canvas_size.y }, raw_data(game.background), game.canvas_size.x*4)
 
+	// Render the main canvas.
 	renderer := game.renderer
 
 	sdl3.SetRenderDrawColor(renderer, 0, 0, 0, 0)
 	sdl3.RenderClear(renderer)
-	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, cast(f32)game.canvas_size.x, cast(f32)game.canvas_size.y }, &sdl3.FRect { 0, 0, cast(f32)game.canvas_render_size.x, cast(f32)game.canvas_render_size.y })
+	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, cast(f32)game.canvas_size.x, cast(f32)game.canvas_size.y }, &sdl3.FRect { 0, TOPBAR_HEIGHT, cast(f32)game.canvas_render_size.x, cast(f32)game.canvas_render_size.y })
 	for _, i in game.entities {
 		render_entity(&game.entities[i], &game)
 	}
 	for _, i in game.players {
 		render_player(&game.players[i], &game.player_configs[i], &game)
 	}
+
+	// Render the topbar.
+	render_topbar(&game)
 
 	// Render the sidebar.
 	render_sidebar(&game)
