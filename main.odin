@@ -242,14 +242,20 @@ render_sidebar :: proc(game : ^Game) {
 			w = SIDEBAR_PORTRAIT_WIDTH,
 			h = SIDEBAR_SCORE_BAR_HEIGHT,
 		}
+		// Background
 		sdl3.SetRenderDrawColor(game.renderer, 0, 0, 0, 255)
 		sdl3.RenderFillRect(game.renderer, &score_bar_rect)
+		// Border
+		sdl3.SetRenderDrawColor(game.renderer, player_config.brush_color.r, player_config.brush_color.g, player_config.brush_color.b, player_config.brush_color.a)
+		sdl3.RenderRect(game.renderer, &score_bar_rect)
 		// Fill bar based on score percentage.
 		score_percentage := cast(f32)player.coverage_score / cast(f32)max_score
 		filled_bar_part_rect := score_bar_rect
+		filled_bar_part_rect.x += 2
+		filled_bar_part_rect.y += 2
+		filled_bar_part_rect.w -= 4
+		filled_bar_part_rect.h -= 4
 		filled_bar_part_rect.w = filled_bar_part_rect.w * score_percentage
-		// It's fucked
-		sdl3.SetRenderDrawColor(game.renderer, player_config.brush_color[2], player_config.brush_color[1], player_config.brush_color[0], player_config.brush_color[3])
 		sdl3.RenderFillRect(game.renderer, &filled_bar_part_rect)
 		// The text.
 		// Center text horizontally in score_bar_rect.
@@ -261,7 +267,7 @@ render_sidebar :: proc(game : ^Game) {
 		text_x := score_bar_rect.x + (score_bar_rect.w - cast(f32)text_w) / 2
 		text_y := score_bar_rect.y - 3
 		// Draw text (shadow first)
-		shadow_offset :: 2
+		shadow_offset :: 1
 		ttf.SetTextColor(player.text, 0, 0, 0, 160)
 		ttf.DrawRendererText(player.text, text_x + shadow_offset, text_y + shadow_offset)
 		ttf.SetTextColor(player.text, 255, 255, 255, 255)
@@ -567,7 +573,9 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	game.window = sdl3.CreateWindow("Odin Game", window_w, window_h, {.RESIZABLE})
 	assert(game.window != nil)
 
-	game.renderer = sdl3.CreateRenderer(game.window, "software")
+	renderer_name : cstring = "software"
+	//renderer_name = nil
+	game.renderer = sdl3.CreateRenderer(game.window, renderer_name)
 	assert(game.renderer != nil)
 
 	assert(sdl3.SetRenderVSync(game.renderer, 1))
@@ -577,7 +585,8 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	portrait1_texture = load_texture_from_path(game.renderer, "portrait1.png")
 
 	// Create the background texture.
-	game.background_texture = sdl3.CreateTexture(game.renderer, .ARGB8888, .STREAMING, game.canvas_size.x, game.canvas_size.y)
+	// We specifically use this pixel format so that it's compatible with odin's builtin rgba swizzle fields.
+	game.background_texture = sdl3.CreateTexture(game.renderer, .RGBA32, .STREAMING, game.canvas_size.x, game.canvas_size.y)
 	assert(game.background_texture != nil)
 
 	game.background = make([][4]u8, game.canvas_size.x * game.canvas_size.y)
@@ -600,16 +609,16 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	game.entities = make([dynamic]Entity)
 
 	append(&game.players, Player { pos = { 350.0, 250.0 }, direction_deg = 225.0, hp = 10 })
-	append(&game.player_configs, Player_Config { controller = .Player, brush_color = { 210, 70, 255, 255 }, left_key_scancode = .A, right_key_scancode = .D })
+	append(&game.player_configs, Player_Config { controller = .Player, brush_color = { 255, 70, 210, 255 }, left_key_scancode = .A, right_key_scancode = .D })
 
 	append(&game.players, Player { pos = { 450.0, 250.0 }, direction_deg = 315.0, hp = 10 })
-	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 40, 200, 255, 255 }, left_key_scancode = .LEFT, right_key_scancode = .RIGHT })
+	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 255, 200, 40, 255 }, left_key_scancode = .LEFT, right_key_scancode = .RIGHT })
 
 	append(&game.players, Player { pos = { 350.0, 350.0 }, direction_deg = 135.0, hp = 10 })
-	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 220, 100, 150, 255 }, left_key_scancode = .J, right_key_scancode = .L })
+	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 150, 100, 220, 255 }, left_key_scancode = .J, right_key_scancode = .L })
 
 	append(&game.players, Player { pos = { 450.0, 350.0 }, direction_deg = 45.0, hp = 10 })
-	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 255, 200, 40, 255 }, left_key_scancode = .KP_4, right_key_scancode = .KP_6 })
+	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 40, 200, 255, 255 }, left_key_scancode = .KP_4, right_key_scancode = .KP_6 })
 
 	for &player in game.players {
 		player.text = ttf.CreateText(game.text_engine, font, "", 0)
