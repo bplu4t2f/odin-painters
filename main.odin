@@ -77,6 +77,7 @@ Player_Config :: struct {
 	controller : Player_Controller,
 	left_key_scancode, right_key_scancode : sdl3.Scancode,
 	brush_color : [4]u8,
+	portrait_texture : ^sdl3.Texture,
 }
 
 Player_Controller :: enum {
@@ -230,7 +231,7 @@ render_sidebar :: proc(game : ^Game) {
 		}
 		sdl3.SetRenderDrawColor(game.renderer, 255, 255, 255, 255)
 		sdl3.RenderFillRect(game.renderer, &portrait_rect)
-		sdl3.RenderTexture(game.renderer, portrait1_texture, nil, &portrait_rect)
+		sdl3.RenderTexture(game.renderer, player_config.portrait_texture, nil, &portrait_rect)
 		// Score bar
 		score := player.coverage_score
 		buf : [10]u8
@@ -554,6 +555,9 @@ SDL_AppMain :: proc(argc : i32, argv : [^]cstring) {
 brush_texture : ^sdl3.Texture
 arrow_texture : ^sdl3.Texture
 portrait1_texture : ^sdl3.Texture
+portrait2_texture : ^sdl3.Texture
+portrait3_texture : ^sdl3.Texture
+portrait4_texture : ^sdl3.Texture
 game : Game
 
 DEFAULT_CANVAS_WIDTH :: 800
@@ -583,6 +587,9 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	brush_texture = load_texture_from_path(game.renderer, "brush32.png")
 	arrow_texture = load_texture_from_path(game.renderer, "arrow32.png")
 	portrait1_texture = load_texture_from_path(game.renderer, "portrait1.png")
+	portrait2_texture = load_texture_from_path(game.renderer, "portrait2.png")
+	portrait3_texture = load_texture_from_path(game.renderer, "portrait3.png")
+	portrait4_texture = load_texture_from_path(game.renderer, "portrait4.png")
 
 	// Create the background texture.
 	// We specifically use this pixel format so that it's compatible with odin's builtin rgba swizzle fields.
@@ -609,16 +616,16 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	game.entities = make([dynamic]Entity)
 
 	append(&game.players, Player { pos = { 350.0, 250.0 }, direction_deg = 225.0, hp = 10 })
-	append(&game.player_configs, Player_Config { controller = .Player, brush_color = { 255, 70, 210, 255 }, left_key_scancode = .A, right_key_scancode = .D })
+	append(&game.player_configs, Player_Config { controller = .Player, brush_color = { 255, 70, 210, 255 }, left_key_scancode = .A, right_key_scancode = .D, portrait_texture = portrait1_texture })
 
 	append(&game.players, Player { pos = { 450.0, 250.0 }, direction_deg = 315.0, hp = 10 })
-	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 255, 200, 40, 255 }, left_key_scancode = .LEFT, right_key_scancode = .RIGHT })
+	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 255, 200, 40, 255 }, left_key_scancode = .LEFT, right_key_scancode = .RIGHT, portrait_texture = portrait4_texture })
 
 	append(&game.players, Player { pos = { 350.0, 350.0 }, direction_deg = 135.0, hp = 10 })
-	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 150, 100, 220, 255 }, left_key_scancode = .J, right_key_scancode = .L })
+	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 150, 100, 220, 255 }, left_key_scancode = .J, right_key_scancode = .L, portrait_texture = portrait3_texture })
 
 	append(&game.players, Player { pos = { 450.0, 350.0 }, direction_deg = 45.0, hp = 10 })
-	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 40, 200, 255, 255 }, left_key_scancode = .KP_4, right_key_scancode = .KP_6 })
+	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 40, 200, 255, 255 }, left_key_scancode = .KP_4, right_key_scancode = .KP_6, portrait_texture = portrait2_texture })
 
 	for &player in game.players {
 		player.text = ttf.CreateText(game.text_engine, font, "", 0)
