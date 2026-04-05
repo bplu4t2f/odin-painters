@@ -234,9 +234,6 @@ render_sidebar :: proc(game : ^Game) {
 		sdl3.RenderTexture(game.renderer, player_config.portrait_texture, nil, &portrait_rect)
 		// Score bar
 		score := player.coverage_score
-		buf : [10]u8
-		s := fmt.bprintf(buf[:], "%v", score)
-		ttf.SetTextString(player.text, cast(cstring)raw_data(s), len(s))
 		score_bar_rect := sdl3.FRect {
 			x = portrait_rect.x,
 			y = portrait_rect.y + SIDEBAR_PORTRAIT_WIDTH,
@@ -250,7 +247,7 @@ render_sidebar :: proc(game : ^Game) {
 		sdl3.SetRenderDrawColor(game.renderer, player_config.brush_color.r, player_config.brush_color.g, player_config.brush_color.b, player_config.brush_color.a)
 		sdl3.RenderRect(game.renderer, &score_bar_rect)
 		// Fill bar based on score percentage.
-		score_percentage := cast(f32)player.coverage_score / cast(f32)max_score
+		score_percentage := cast(f32)score / cast(f32)max_score
 		filled_bar_part_rect := score_bar_rect
 		filled_bar_part_rect.x += 2
 		filled_bar_part_rect.y += 2
@@ -259,11 +256,11 @@ render_sidebar :: proc(game : ^Game) {
 		filled_bar_part_rect.w = filled_bar_part_rect.w * score_percentage
 		sdl3.RenderFillRect(game.renderer, &filled_bar_part_rect)
 		// The text.
+		buf : [10]u8
+		s := fmt.bprintf(buf[:], "%.0f %%", score_percentage * 100.0)
+		ttf.SetTextString(player.text, cast(cstring)raw_data(s), len(s))
 		// Center text horizontally in score_bar_rect.
 		text_w, text_h : c.int
-		font := ttf.GetTextFont(player.text)
-		ascent := ttf.GetFontAscent(font)
-		lineskip := ttf.GetFontLineSkip(font)
 		ttf.GetTextSize(player.text, &text_w, &text_h)
 		text_x := score_bar_rect.x + (score_bar_rect.w - cast(f32)text_w) / 2
 		text_y := score_bar_rect.y - 3
@@ -574,7 +571,7 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 
 	game.canvas_size = { DEFAULT_CANVAS_WIDTH, DEFAULT_CANVAS_HEIGHT }
 
-	game.window = sdl3.CreateWindow("Odin Game", window_w, window_h, {.RESIZABLE})
+	game.window = sdl3.CreateWindow("SDL3 painters", window_w, window_h, {.RESIZABLE})
 	assert(game.window != nil)
 
 	renderer_name : cstring = "software"
@@ -654,7 +651,7 @@ load_texture_from_path :: proc(renderer : ^sdl3.Renderer, path : cstring) -> ^sd
 
 iterate_last : f64
 
-SIDEBAR_PORTRAIT_WIDTH :: 128
+SIDEBAR_PORTRAIT_WIDTH :: 112
 SIDEBAR_SCORE_BAR_HEIGHT :: 24
 SIDEBAR_PADDING :: 2
 SIDEBAR_WIDTH :: SIDEBAR_PORTRAIT_WIDTH + 2 * SIDEBAR_PADDING
