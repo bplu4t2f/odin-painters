@@ -17,23 +17,33 @@ SDL_Time :: distinct u64
 // Duration in nanoseconds.
 SDL_Duration :: distinct i64
 
-get_time :: proc() -> SDL_Time {
+@(require_results)
+get_time :: #force_inline proc "contextless" () -> SDL_Time {
 	return cast(SDL_Time)sdl3.GetTicksNS()
 }
 
-get_duration :: proc(start, end : SDL_Time) -> SDL_Duration {
+@(require_results)
+get_duration :: #force_inline proc "contextless" (start, end : SDL_Time) -> SDL_Duration {
 	return cast(SDL_Duration)end - cast(SDL_Duration)start
 }
 
-duration_from_ms :: #force_inline proc(ms : f64) -> SDL_Duration {
+@(require_results)
+get_duration_ms32 :: #force_inline proc "contextless" (start, end : SDL_Time) -> f32 {
+	return cast(f32)(end - start) / cast(f32)sdl3.NS_PER_MS
+}
+
+@(require_results)
+duration_from_ms :: #force_inline proc "contextless" (ms : f64) -> SDL_Duration {
 	return cast(SDL_Duration)(ms * sdl3.NS_PER_MS)
 }
 
-duration_to_ms :: #force_inline proc(duration : SDL_Duration) -> f64 {
+@(require_results)
+duration_to_ms :: #force_inline proc "contextless" (duration : SDL_Duration) -> f64 {
 	return cast(f64)duration / cast(f64)sdl3.NS_PER_MS
 }
 
-duration_to_ms32 :: #force_inline proc(duration : SDL_Duration) -> f32 {
+@(require_results)
+duration_to_ms32 :: #force_inline proc "contextless" (duration : SDL_Duration) -> f32 {
 	return cast(f32)duration / cast(f32)sdl3.NS_PER_MS
 }
 
@@ -836,6 +846,8 @@ TOPBAR_HEIGHT :: 32
 SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	context = runtime.default_context()
 
+	statistics_sw := get_time()
+
 	// Process window changes.
 	if !game.window_size_valid {
 		w, h : c.int
@@ -844,6 +856,7 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 		// Resize the viewport.
 		game.canvas_render_size = { w - SIDEBAR_WIDTH, h - TOPBAR_HEIGHT }
 		game.window_size_valid = true
+		statistics_record_time(.window, &statistics_sw)
 	}
 
 	// Accumulate elapsed game time (RTC).
@@ -851,12 +864,14 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	elapsed_duration := get_duration(game.iterate_time, now)
 	game.iterate_time = now
 	game.dt_accumulator += elapsed_duration
+	statistics_record_time(.timing, &statistics_sw)
 
 	// Capture keyboard input state.
 	num_keys : c.int
 	keyboard_state := sdl3.GetKeyboardState(&num_keys)
 	assert(keyboard_state != nil)
 	game.keyboard = keyboard_state[:num_keys]
+	statistics_record_time(.input, &statistics_sw)
 
 	need_update_scores := false
 
@@ -891,6 +906,8 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 		need_update_scores = true
 	}
 
+	statistics_record_time(.update_players, &statistics_sw)
+
 	if need_update_scores {
 
 		// Update coverage counters.
@@ -911,8 +928,11 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 			}
 		}
 
+		statistics_record_time(.update_coverage, &statistics_sw)
+
 		// Update the background texture.
 		sdl3.UpdateTexture(game.background_texture, &sdl3.Rect { 0, 0, game.canvas_size.x, game.canvas_size.y }, raw_data(game.background), game.canvas_size.x*4)
+		statistics_record_time(.update_background, &statistics_sw)
 	}
 
 	// Render the main canvas.
@@ -921,18 +941,22 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	sdl3.SetRenderDrawColor(renderer, 0, 0, 0, 0)
 	sdl3.RenderClear(renderer)
 	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, cast(f32)game.canvas_size.x, cast(f32)game.canvas_size.y }, &sdl3.FRect { 0, TOPBAR_HEIGHT, cast(f32)game.canvas_render_size.x, cast(f32)game.canvas_render_size.y })
+	statistics_record_time(.update_background, &statistics_sw)
+
 	for _, i in game.entities {
 		render_entity(&game.entities[i], &game)
 	}
 	for _, i in game.players {
 		render_player(&game.players[i], &game.player_configs[i], &game)
 	}
+	statistics_record_time(.render_players, &statistics_sw)
 
+	// GUI elements
 	// Render the topbar.
 	render_topbar(&game)
-
 	// Render the sidebar.
 	render_sidebar(&game)
+	statistics_record_time(.render_gui, &statistics_sw)
 
 	if get_remaining_game_duration(&game) <= 0 {
 		// Game has finished. Display results.
@@ -940,18 +964,25 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 		sdl3.SetRenderDrawColor(renderer, 255, 255, 255, 127)
 		sdl3.RenderFillRect(renderer, nil)
 		render_result_window(&game)
+		statistics_record_time(.render_result_window, &statistics_sw)
 	}
 
-	before := get_time()
 	sdl3.RenderPresent(renderer)
-	after := get_time()
-	elapsed := after - before
-	//fmt.printfln("Present: %v ms", elapsed)
+	statistics_record_time(.present, &statistics_sw)
+
+	statistics_counter += 1
+	if statistics_counter % 100 == 0 {
+		statistics_print()
+	}
 
 	return .CONTINUE
 }
 
+statistics_counter : int
+
 SDL_AppEvent :: proc "cdecl" (appstate : rawptr, event : ^sdl3.Event) -> sdl3.AppResult {
+	context = runtime.default_context()
+	sw := get_time()
 	#partial switch event.type {
 	case .QUIT:
 		return .SUCCESS
@@ -959,7 +990,6 @@ SDL_AppEvent :: proc "cdecl" (appstate : rawptr, event : ^sdl3.Event) -> sdl3.Ap
 		if event.key.scancode == .ESCAPE {
 			return .SUCCESS
 		} else if event.key.scancode == .RETURN {
-			context = runtime.default_context()
 			duration := get_remaining_game_duration(&game)
 			if duration <= 0 {
 				game_new(&game)
@@ -968,7 +998,7 @@ SDL_AppEvent :: proc "cdecl" (appstate : rawptr, event : ^sdl3.Event) -> sdl3.Ap
 	case .WINDOW_RESIZED:
 		game.window_size_valid = false
 	}
-
+	statistics_record_time(.event, &sw)
 	return .CONTINUE
 }
 
