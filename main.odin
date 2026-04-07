@@ -799,6 +799,8 @@ game_new :: proc(game : ^Game) {
 	slice.fill(game.background, [4]u8 { 255, 255, 255, 255 })
 	game.time = get_time()
 	game.start_time = game.time
+	iterate_last = game.time
+	game.dt_accumulator = 0
 
 	game.players[0] = Player { pos = { 350.0, 250.0 }, direction_deg = 225.0, hp = 10 }
 	game.players[1] = Player { pos = { 450.0, 250.0 }, direction_deg = 315.0, hp = 10 }
@@ -936,6 +938,12 @@ SDL_AppEvent :: proc "cdecl" (appstate : rawptr, event : ^sdl3.Event) -> sdl3.Ap
 	case .KEY_DOWN:
 		if event.key.scancode == .ESCAPE {
 			return .SUCCESS
+		} else if event.key.scancode == .RETURN {
+			context = runtime.default_context()
+			duration := get_remaining_game_duration(&game)
+			if duration <= 0 {
+				game_new(&game)
+			}
 		}
 	case .WINDOW_RESIZED:
 		game.window_size_valid = false
