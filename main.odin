@@ -1,14 +1,4 @@
-/*
-	Simple game about enemies chasing and shooting you in 2D space.
-
-	Original repo: https://github.com/wbogocki/Odin-Play
-
-	To play:
-		- Move with WSAD or arrow keys
-		- Jump with Shift + direction
-*/
-
-package chase_in_space
+package painters
 
 import "vendor:sdl3/ttf"
 import "base:runtime"
@@ -22,6 +12,31 @@ import "core:slice"
 import TIME "core:time"
 import "core:sort"
 
+// Timestamp in SDL time (nanosecond precision).
+SDL_Time :: distinct u64
+// Duration in nanoseconds.
+SDL_Duration :: distinct i64
+
+get_time :: proc() -> SDL_Time {
+	return cast(SDL_Time)sdl3.GetTicksNS()
+}
+
+get_duration :: proc(start, end : SDL_Time) -> SDL_Duration {
+	return cast(SDL_Duration)end - cast(SDL_Duration)start
+}
+
+duration_from_ms :: #force_inline proc(ms : f64) -> SDL_Duration {
+	return cast(SDL_Duration)(ms * sdl3.NS_PER_MS)
+}
+
+duration_to_ms :: #force_inline proc(duration : SDL_Duration) -> f64 {
+	return cast(f64)duration / cast(f64)sdl3.NS_PER_MS
+}
+
+duration_to_ms32 :: #force_inline proc(duration : SDL_Duration) -> f32 {
+	return cast(f32)duration / cast(f32)sdl3.NS_PER_MS
+}
+
 Game :: struct {
 	window:         ^sdl3.Window,
 	renderer:       ^sdl3.Renderer,
@@ -30,10 +45,10 @@ Game :: struct {
 	text_engine : ^ttf.TextEngine,
 	clock_text : ^ttf.Text,
 	keyboard:       []bool,
-	start_time : f64,
-	time:           f64, // Elapsed game time in ms
-	ticktime:       f64,
-	dt_accumulator: f64,
+	iterate_time : SDL_Time,
+	game_time : SDL_Duration,
+	time_per_logic_tick : SDL_Duration,
+	dt_accumulator : SDL_Duration,
 	players : [dynamic]Player,
 	player_configs : [dynamic]Player_Config,
 	entities:       [dynamic]Entity,
@@ -54,8 +69,9 @@ Player :: struct {
 	bullet_decay:   f32,
 	dash_counter:   f32,
 	ai_state : Player_AI_State,
-	ai_wiggle_phase : f64,
-	ai_next_decision_time : f64,
+	ai_wiggle_phase : SDL_Duration,
+	// How long it will take until the AI makes the next decision.
+	ai_next_decision_time : SDL_Duration,
 	ai_target_direction_deg : f32,
 	collision_state : Collision_State,
 	collision_progress : f32, // 0..1
@@ -76,7 +92,8 @@ Player_AI_State :: enum {
 
 Player_Config :: struct {
 	controller : Player_Controller,
-	text : ^ttf.Text,
+	sidebar_text : ^ttf.Text,
+	result_window_text : ^ttf.Text,
 	left_key_scancode, right_key_scancode : sdl3.Scancode,
 	brush_color : [4]u8,
 	portrait_texture : ^sdl3.Texture,
@@ -118,6 +135,7 @@ arrow_blink_period_ms :: 500
 arrow_distance_from_brush :: 20
 
 render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
+
 	entity.render_pos = entity.pos * linalg.array_cast(game.canvas_render_size, f32) / linalg.array_cast(game.canvas_size, f32)
 	entity.render_pos.y += TOPBAR_HEIGHT
 	// The shadow gets smaller when we're in the bouncing state.
@@ -145,9 +163,10 @@ render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 	if entity.collision_state != .bouncing {
 		// Draw directional arrow.
 		// Figure out the blink phase first.
-		blink_phase := math.mod(game.time, arrow_blink_period_ms)
+		blink_period : SDL_Duration = duration_from_ms(arrow_blink_period_ms)
+		blink_phase : SDL_Duration = game.game_time % blink_period
 		source_rect : sdl3.FRect = ---
-		if blink_phase < arrow_blink_period_ms / 2 {
+		if blink_phase < blink_period / 2 {
 			source_rect = { 0, 0, 32, 32 }
 		} else {
 			source_rect = { 32, 0, 32, 32 }
@@ -209,7 +228,7 @@ render_topbar :: proc(game : ^Game) {
 	sdl3.RenderFillRect(game.renderer, &topbar_rect)
 	remaining_duration := get_remaining_game_duration(game)
 	buf : [20]u8
-	text := format_game_time(buf[:], remaining_duration)
+	text := format_remaining_game_time(buf[:], remaining_duration)
 	ttf.SetTextString(game.clock_text, transmute(cstring)raw_data(text), len(text))
 	w, h : c.int
 	ttf.GetTextSize(game.clock_text, &w, &h)
@@ -218,20 +237,22 @@ render_topbar :: proc(game : ^Game) {
 	render_text_with_shadow(game.clock_text, text_x, text_y)
 }
 
-get_remaining_game_duration :: proc(game : ^Game) -> TIME.Duration {
+get_remaining_game_duration :: proc(game : ^Game) -> SDL_Duration {
 	GAME_TIME_MS :: 90_000
 	//GAME_TIME_MS :: 1_000 // For testing
-	game_elapsed_ms := game.time - game.start_time
-	remaining_ms := GAME_TIME_MS - game_elapsed_ms
-	if remaining_ms < 0 {
+	remaining : SDL_Duration = duration_from_ms(GAME_TIME_MS) - game.game_time
+	if remaining < 0 {
 		return 0
 	} else {
-		return cast(TIME.Duration)remaining_ms * TIME.Millisecond
+		return remaining
 	}
 }
 
-format_game_time :: proc(buf : []u8, duration : TIME.Duration) -> string {
-	hr, min, sec := TIME.clock_from_duration(duration)
+// Format remaining game duration as "mm:ss".
+format_remaining_game_time :: proc(buf : []u8, duration : SDL_Duration) -> string {
+	// This only works because the core library's duration definition is compatible with SDL.
+	core_time_duration := cast(TIME.Duration)duration
+	hr, min, sec := TIME.clock_from_duration(core_time_duration)
 	return fmt.bprintf(buf, "%2v:%2v", min, sec)
 }
 
@@ -305,16 +326,17 @@ render_sidebar :: proc(game : ^Game) {
 		filled_bar_part_rect.w = filled_bar_part_rect.w * score_percentage
 		sdl3.RenderFillRect(game.renderer, &filled_bar_part_rect)
 		// The text.
+		text := player_config.sidebar_text
 		buf : [10]u8
 		s := fmt.bprintf(buf[:], "%.0f %%", score_percentage * 100.0)
-		ttf.SetTextString(player_config.text, cast(cstring)raw_data(s), len(s))
+		ttf.SetTextString(text, cast(cstring)raw_data(s), len(s))
 		// Center text horizontally in score_bar_rect.
 		text_w, text_h : c.int
-		ttf.GetTextSize(player_config.text, &text_w, &text_h)
+		ttf.GetTextSize(text, &text_w, &text_h)
 		text_x := score_bar_rect.x + (score_bar_rect.w - cast(f32)text_w) / 2
 		text_y := score_bar_rect.y - 3
 		// Draw text
-		render_text_with_shadow(player_config.text, text_x, text_y)
+		render_text_with_shadow(text, text_x, text_y)
 	}
 }
 
@@ -394,7 +416,7 @@ render_result_window :: proc(game : ^Game) {
 		score_bar_rect.w *= relative_score
 		sdl3.RenderFillRect(game.renderer, &score_bar_rect)
 		// Text
-		text := player_config.text
+		text := player_config.result_window_text
 		buf : [20]u8
 		s := fmt.bprintf(buf[:], "%v", player.coverage_score)
 		ttf.SetTextString(text, auto_cast raw_data(s), len(s))
@@ -419,14 +441,14 @@ render_text_with_shadow :: proc(text : ^ttf.Text, x, y : f32) {
 }
 
 turn_rate_deg_per_ms :: 0.18
-base_speed :: 0.15
+base_speed_units_per_ms :: 0.15
 brush_radius :: 18
 
 update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
 	if player_config.controller == .Disabled {
 		return
 	}
-	dt := f32(game.ticktime)
+	dt := game.time_per_logic_tick
 	// Keyboard input.
 	if entity.collision_state != .bouncing {
 		if player_config.controller == .Player {
@@ -444,11 +466,11 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 	dir.x = math.cos(direction_rad)
 	dir.y = math.sin(direction_rad)
 	// Move player.
-	speed : f32 = base_speed
+	speed_units_per_ms : f32 = base_speed_units_per_ms
 	if entity.collision_state == .recovering {
-		speed *= 0.25
+		speed_units_per_ms *= 0.25
 	}
-	entity.pos += dir * speed * dt
+	entity.pos += dir * speed_units_per_ms * duration_to_ms32(dt)
 	// Keep it in the map.
 	entity.pos.x = clamp(entity.pos.x, 10, cast(f32)game.canvas_size.x - 10)
 	entity.pos.y = clamp(entity.pos.y, 10, cast(f32)game.canvas_size.y - 10)
@@ -457,7 +479,7 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 	case .bouncing:
 		// Continue collision.
 		collision_bounce_time_ms :: 1000.0
-		entity.collision_progress += dt / collision_bounce_time_ms
+		entity.collision_progress += duration_to_ms32(dt) / collision_bounce_time_ms
 		if entity.collision_progress >= 1.0 {
 			// Bounce has completed - go to recovery.
 			entity.collision_progress = 0
@@ -465,7 +487,7 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 		}
 	case .recovering:
 		collision_recovery_time_ms :: 2000.0
-		entity.collision_progress += dt / collision_recovery_time_ms
+		entity.collision_progress += duration_to_ms32(dt) / collision_recovery_time_ms
 		if entity.collision_progress >= 1.0 {
 			// Collision has "completed".
 			entity.collision_state = .none
@@ -507,7 +529,7 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 }
 
 update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Config, game : ^Game) {
-	dt := game.ticktime
+	dt := game.time_per_logic_tick
 	start_turn :: proc(player : ^Player, player_config : ^Player_Config, game : ^Game) {
 		// Choose whether we choose the target direction completely randomly,
 		// or whether we use some strategy.
@@ -521,7 +543,7 @@ update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Co
 			// Select target direction randomly.
 			player.ai_target_direction_deg = rand.float32_range(0, 360.0)
 			// Only go in random directions for a short time.
-			player.ai_next_decision_time = rand.float64_range(1000, 2000)
+			player.ai_next_decision_time = duration_from_ms(rand.float64_range(1000, 2000))
 		case .towards_canvas_center:
 			// Move from the current position towards the center of the canvas,
 			// but add a bit of a random angle to it.
@@ -534,7 +556,7 @@ update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Co
 			angle_offset := rand.float32_range(-MAX_RANDOM_ANGLE_OFFSET, MAX_RANDOM_ANGLE_OFFSET)
 			player.ai_target_direction_deg = angle_to_center + angle_offset
 			// Move longer if we use this strategy.
-			player.ai_next_decision_time = rand.float64_range(2000, 5000)
+			player.ai_next_decision_time = duration_from_ms(rand.float64_range(2000, 5000))
 		case:
 			unreachable()
 		}
@@ -542,7 +564,7 @@ update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Co
 	}
 	switch player.ai_state {
 	case .Idle:
-		player.ai_next_decision_time = rand.float64_range(1000, 2500)
+		player.ai_next_decision_time = duration_from_ms(rand.float64_range(1000, 2500))
 		player.ai_state = .Straight
 	case .Straight:
 		if player.ai_next_decision_time <= 0 {
@@ -552,11 +574,10 @@ update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Co
 		}
 	case .Turn:
 		diff_deg := player.ai_target_direction_deg - player.direction_deg
-		max_diff_deg := cast(f32)(turn_rate_deg_per_ms * dt)
+		max_diff_deg : f32 = turn_rate_deg_per_ms * duration_to_ms32(dt)
 		diff_deg = clamp(diff_deg, -max_diff_deg, max_diff_deg)
 		TURN_COMPLETION_EPSILON :: 0.01
 		if abs(diff_deg) < TURN_COMPLETION_EPSILON {
-			fmt.println("Turn completed.")
 			// Turn completed.
 			player.ai_state = .Wiggle
 			player.ai_wiggle_phase = 0
@@ -569,14 +590,15 @@ update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Co
 			start_turn(player, player_config, game)
 		} else {
 			// Continue current AI decision.
-			WIGGLE_PERIOD :: 1000.0
-			wiggle_phase := math.mod(player.ai_wiggle_phase, WIGGLE_PERIOD)
-			if wiggle_phase < WIGGLE_PERIOD / 2.0 {
+			WIGGLE_PERIOD_MS :: 1000
+			wiggle_period := duration_from_ms(WIGGLE_PERIOD_MS)
+			wiggle_phase : SDL_Duration = player.ai_wiggle_phase % wiggle_period
+			if wiggle_phase < wiggle_period / 2 {
 				// Wiggle left
-				apply_directional_input(player, -1, cast(f32)dt)
+				apply_directional_input(player, -1, dt)
 			} else {
 				// Wiggle right
-				apply_directional_input(player, 1, cast(f32)dt)
+				apply_directional_input(player, 1, dt)
 			}
 			player.ai_next_decision_time -= dt
 			player.ai_wiggle_phase += dt
@@ -584,8 +606,8 @@ update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Co
 	}
 }
 
-apply_directional_input :: proc(player : ^Player, change : int, dt : f32) {
-	change_deg := dt * turn_rate_deg_per_ms * cast(f32)change
+apply_directional_input :: proc(player : ^Player, change : int, dt : SDL_Duration) {
+	change_deg := duration_to_ms32(dt) * turn_rate_deg_per_ms * cast(f32)change
 	player.direction_deg += change_deg
 	// Handle directional overflow/underflow.
 	for player.direction_deg < 0 {
@@ -597,7 +619,7 @@ apply_directional_input :: proc(player : ^Player, change : int, dt : f32) {
 }
 
 update_entity :: proc(entity: ^Entity, game: ^Game) {
-	dt := f32(game.ticktime)
+	dt := f32(game.time_per_logic_tick)
 	switch entity.type {
 	case .PLAYER:
 		dir := [2]f32{0, 0}
@@ -672,10 +694,6 @@ update_entity :: proc(entity: ^Entity, game: ^Game) {
 	}
 }
 
-get_time :: proc() -> f64 {
-	return f64(sdl3.GetPerformanceCounter()) * 1000 / f64(sdl3.GetPerformanceFrequency())
-}
-
 paint_brush :: proc(pixels : [][4]u8, stride, width, height : i32, x, y, r : i32, color : [4]u8) {
 	for dy := -r; dy <= r; dy += 1 {
 		for dx := -r; dx <= r; dx += 1 {
@@ -747,8 +765,8 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	error := sdl3.GetError()
 	assert(font != nil)
 
-	tickrate := 240.0
-	game.ticktime = 1000.0 / tickrate
+	tickrate_hz :: 240
+	game.time_per_logic_tick = sdl3.NS_PER_SECOND / tickrate_hz
 	game.players = make([dynamic]Player)
 	game.player_configs = make([dynamic]Player_Config)
 	game.entities = make([dynamic]Entity)
@@ -773,8 +791,10 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	// game.player_configs[3].brush_color = { 0, 100, 255, 255 }
 
 	for &player_config in game.player_configs {
-		player_config.text = ttf.CreateText(game.text_engine, font, "", 0)
-		assert(player_config.text != nil)
+		player_config.sidebar_text = ttf.CreateText(game.text_engine, font, "", 0)
+		assert(player_config.sidebar_text != nil)
+		player_config.result_window_text = ttf.CreateText(game.text_engine, font, "", 0)
+		assert(player_config.result_window_text != nil)
 	}
 
 	game_new(&game)
@@ -797,18 +817,14 @@ load_texture_from_path :: proc(renderer : ^sdl3.Renderer, path : cstring) -> ^sd
 game_new :: proc(game : ^Game) {
 	// Initialize background with white.
 	slice.fill(game.background, [4]u8 { 255, 255, 255, 255 })
-	game.time = get_time()
-	game.start_time = game.time
-	iterate_last = game.time
 	game.dt_accumulator = 0
+	game.game_time = 0
 
 	game.players[0] = Player { pos = { 350.0, 250.0 }, direction_deg = 225.0, hp = 10 }
 	game.players[1] = Player { pos = { 450.0, 250.0 }, direction_deg = 315.0, hp = 10 }
 	game.players[2] = Player { pos = { 350.0, 350.0 }, direction_deg = 135.0, hp = 10 }
 	game.players[3] = Player { pos = { 450.0, 350.0 }, direction_deg = 45.0, hp = 10 }
 }
-
-iterate_last : f64
 
 SIDEBAR_PORTRAIT_WIDTH :: 112
 SIDEBAR_SCORE_BAR_HEIGHT :: 24
@@ -820,6 +836,7 @@ TOPBAR_HEIGHT :: 32
 SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	context = runtime.default_context()
 
+	// Process window changes.
 	if !game.window_size_valid {
 		w, h : c.int
 		assert(sdl3.GetWindowSizeInPixels(game.window, &w, &h))
@@ -829,49 +846,52 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 		game.window_size_valid = true
 	}
 
-	time := get_time()
-	game.dt_accumulator += time - game.time
+	// Accumulate elapsed game time (RTC).
+	now := get_time()
+	elapsed_duration := get_duration(game.iterate_time, now)
+	game.iterate_time = now
+	game.dt_accumulator += elapsed_duration
 
-	if iterate_last != 0 {
-		elapsed_iterate := time - iterate_last
-		if elapsed_iterate < 14 {
-			now := TIME.now()
-			h, m, s := TIME.clock(now)
-			fmt.printfln("%v:%2v:%2v Elapsed (iterate interval): %v", h, m, s, elapsed_iterate)
-		}
-	}
-	iterate_last = time
-
+	// Capture keyboard input state.
 	num_keys : c.int
 	keyboard_state := sdl3.GetKeyboardState(&num_keys)
 	assert(keyboard_state != nil)
 	game.keyboard = keyboard_state[:num_keys]
-	game.time = time
 
-	remaining_game_duration := get_remaining_game_duration(&game)
-	
-	if remaining_game_duration > 0 {
+	need_update_scores := false
 
-		// Run main game logic.
-		for game.dt_accumulator >= game.ticktime {
-			game.dt_accumulator -= game.ticktime
+	// Run main game logic (one loop per logical tick).
+	for game.dt_accumulator >= game.time_per_logic_tick {
 
-			for _, i in game.entities {
-				update_entity(&game.entities[i], &game)
-			}
+		// Run one logic tick.
+		game.dt_accumulator -= game.time_per_logic_tick
+		game.game_time += game.time_per_logic_tick
 
-			for _, i in game.players {
-				update_player(&game.players[i], &game.player_configs[i], &game)
-			}
+		remaining_game_duration := get_remaining_game_duration(&game)
+		if remaining_game_duration <= 0 {
+			continue
+		}
 
-			for i := 0; i < len(game.entities); {
-				if game.entities[i].hp <= 0 {
-					ordered_remove(&game.entities, i)
-				} else {
-					i += 1
-				}
+		for _, i in game.entities {
+			update_entity(&game.entities[i], &game)
+		}
+
+		for _, i in game.players {
+			update_player(&game.players[i], &game.player_configs[i], &game)
+		}
+
+		for i := 0; i < len(game.entities); {
+			if game.entities[i].hp <= 0 {
+				ordered_remove(&game.entities, i)
+			} else {
+				i += 1
 			}
 		}
+
+		need_update_scores = true
+	}
+
+	if need_update_scores {
 
 		// Update coverage counters.
 		for &player in game.players {
@@ -914,7 +934,7 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	// Render the sidebar.
 	render_sidebar(&game)
 
-	if remaining_game_duration <= 0 {
+	if get_remaining_game_duration(&game) <= 0 {
 		// Game has finished. Display results.
 		// Draw fullscreen semi transparent rect over the entire scene.
 		sdl3.SetRenderDrawColor(renderer, 255, 255, 255, 127)
