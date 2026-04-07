@@ -49,7 +49,6 @@ Player :: struct {
 	render_pos :    [2]f32,
 	// Total amount of coverage this player currently has on the canvas.
 	coverage_score : i32,
-	text : ^ttf.Text,
 	direction_deg : f32,
 	reload_counter: f32,
 	bullet_decay:   f32,
@@ -77,6 +76,7 @@ Player_AI_State :: enum {
 
 Player_Config :: struct {
 	controller : Player_Controller,
+	text : ^ttf.Text,
 	left_key_scancode, right_key_scancode : sdl3.Scancode,
 	brush_color : [4]u8,
 	portrait_texture : ^sdl3.Texture,
@@ -220,6 +220,7 @@ render_topbar :: proc(game : ^Game) {
 
 get_remaining_game_duration :: proc(game : ^Game) -> TIME.Duration {
 	GAME_TIME_MS :: 90_000
+	//GAME_TIME_MS :: 1_000 // For testing
 	game_elapsed_ms := game.time - game.start_time
 	remaining_ms := GAME_TIME_MS - game_elapsed_ms
 	if remaining_ms < 0 {
@@ -234,6 +235,17 @@ format_game_time :: proc(buf : []u8, duration : TIME.Duration) -> string {
 	return fmt.bprintf(buf, "%2v:%2v", min, sec)
 }
 
+get_sorted_player_indices :: proc(indices : ^[4]int, game : ^Game) {
+	less :: proc(a : int, b : int, data : rawptr) -> bool {
+		game := cast(^Game)data
+		return game.players[a].coverage_score < game.players[b].coverage_score
+	}
+	for i in 0 ..< len(indices) {
+		indices[i] = i
+	}
+	slice.sort_by_with_data(indices[:], less, cast(rawptr)game)
+}
+
 render_sidebar :: proc(game : ^Game) {
 	renderer := game.renderer
 	rect := sdl3.FRect {
@@ -246,15 +258,8 @@ render_sidebar :: proc(game : ^Game) {
 	sdl3.RenderFillRect(game.renderer, &rect)
 
 	// Calculate the score of the best player, so that we can determine the score bar size.
-	less :: proc(a : int, b : int, data : rawptr) -> bool {
-		game := cast(^Game)data
-		return game.players[a].coverage_score < game.players[b].coverage_score
-	}
 	indices : [4]int
-	for i in 0 ..< len(indices) {
-		indices[i] = i
-	}
-	slice.sort_by_with_data(indices[:], less, cast(rawptr)game)
+	get_sorted_player_indices(&indices, game)
 	max_score := game.players[indices[len(game.players)-1]].coverage_score
 	if max_score == 0 {
 		max_score = 1
@@ -302,14 +307,102 @@ render_sidebar :: proc(game : ^Game) {
 		// The text.
 		buf : [10]u8
 		s := fmt.bprintf(buf[:], "%.0f %%", score_percentage * 100.0)
-		ttf.SetTextString(player.text, cast(cstring)raw_data(s), len(s))
+		ttf.SetTextString(player_config.text, cast(cstring)raw_data(s), len(s))
 		// Center text horizontally in score_bar_rect.
 		text_w, text_h : c.int
-		ttf.GetTextSize(player.text, &text_w, &text_h)
+		ttf.GetTextSize(player_config.text, &text_w, &text_h)
 		text_x := score_bar_rect.x + (score_bar_rect.w - cast(f32)text_w) / 2
 		text_y := score_bar_rect.y - 3
 		// Draw text
-		render_text_with_shadow(player.text, text_x, text_y)
+		render_text_with_shadow(player_config.text, text_x, text_y)
+	}
+}
+
+render_result_window :: proc(game : ^Game) {
+	RESULT_WINDOW_W :: 500
+	RESULT_WINDOW_H :: 300
+	RESULT_WINDOW_BORDER :: 5
+	RESULT_WINDOW_MARGIN :: 10
+	RESULT_WINDOW_SPACING_BETWEEN_PORTRAITS :: 5
+	result_window_size := [2]i32 { RESULT_WINDOW_W, RESULT_WINDOW_H }
+	result_window_pos := (game.window_size - result_window_size) / 2
+	result_window_rect := sdl3.FRect {
+		auto_cast result_window_pos.x,
+		auto_cast result_window_pos.y,
+		auto_cast result_window_size.x,
+		auto_cast result_window_size.y
+	}
+	sdl3.SetRenderDrawColor(game.renderer, 200, 100, 0, 255)
+	sdl3.RenderFillRect(game.renderer, &result_window_rect)
+	result_window_rect.x += RESULT_WINDOW_BORDER
+	result_window_rect.y += RESULT_WINDOW_BORDER
+	result_window_rect.w -= 2 * RESULT_WINDOW_BORDER
+	result_window_rect.h -= 2 * RESULT_WINDOW_BORDER
+	sdl3.SetRenderDrawColor(game.renderer, 255, 255, 255, 255)
+	sdl3.RenderFillRect(game.renderer, &result_window_rect)
+
+	// Calculate the score of the best player, so that we can determine the score bar size.
+	indices : [4]int
+	get_sorted_player_indices(&indices, game)
+	max_score := game.players[indices[len(game.players)-1]].coverage_score
+	if max_score == 0 {
+		max_score = 1
+	}
+
+	// Layout portraits
+	available_h := result_window_size.y - 2 * RESULT_WINDOW_BORDER - 2 * RESULT_WINDOW_MARGIN
+	num_portraits := cast(i32)len(game.player_configs)
+	num_spacings := num_portraits - 1
+	available_for_portraits := available_h - num_spacings * RESULT_WINDOW_SPACING_BETWEEN_PORTRAITS
+	portrait_size := available_for_portraits / num_portraits
+	y0 := result_window_pos.y + RESULT_WINDOW_BORDER + RESULT_WINDOW_MARGIN
+	portrait_x := result_window_pos.x + RESULT_WINDOW_BORDER + RESULT_WINDOW_MARGIN
+	bar_x := portrait_x + portrait_size + RESULT_WINDOW_SPACING_BETWEEN_PORTRAITS
+	bar_r := result_window_pos.x + result_window_size.x - RESULT_WINDOW_BORDER - RESULT_WINDOW_MARGIN
+	bar_w := bar_r - bar_x
+	// Draw portraits
+	for i in 0 ..< cast(i32)len(indices) {
+		player_index := indices[len(indices) - 1 - i]
+		player := game.players[player_index]
+		player_config := game.player_configs[player_index]
+		y := y0 + i * (RESULT_WINDOW_SPACING_BETWEEN_PORTRAITS + portrait_size)
+		portrait_rect := sdl3.FRect {
+			x = auto_cast portrait_x,
+			y = auto_cast y,
+			w = auto_cast portrait_size,
+			h = auto_cast portrait_size
+		}
+		sdl3.SetRenderDrawColor(game.renderer, 0, 0, 0, 255)
+		sdl3.RenderRect(game.renderer, &portrait_rect)
+		sdl3.RenderTexture(game.renderer, player_config.portrait_texture, nil, &portrait_rect)
+		// Score bar
+		score_bar_rect := sdl3.FRect {
+			x = auto_cast bar_x,
+			y = auto_cast y,
+			w = auto_cast bar_w,
+			h = auto_cast portrait_size
+		}
+		sdl3.SetRenderDrawColor(game.renderer, 0, 0, 0, 255)
+		sdl3.RenderFillRect(game.renderer, &score_bar_rect)
+		sdl3.SetRenderDrawColor(game.renderer, player_config.brush_color.r, player_config.brush_color.g, player_config.brush_color.b, 255)
+		sdl3.RenderRect(game.renderer, &score_bar_rect)
+		score_bar_rect.x += 2
+		score_bar_rect.y += 2
+		score_bar_rect.w -= 4
+		score_bar_rect.h -= 4
+		relative_score := cast(f32)player.coverage_score / cast(f32)max_score
+		score_bar_rect.w *= relative_score
+		sdl3.RenderFillRect(game.renderer, &score_bar_rect)
+		// Text
+		text := player_config.text
+		buf : [20]u8
+		s := fmt.bprintf(buf[:], "%v", player.coverage_score)
+		ttf.SetTextString(text, auto_cast raw_data(s), len(s))
+		text_w, text_h : c.int
+		ttf.GetTextSize(text, &text_w, &text_h)
+		text_x := cast(f32)(bar_x + (bar_w - text_w) / 2)
+		text_y := cast(f32)(y + (portrait_size - text_h) / 2)
+		render_text_with_shadow(text, text_x, text_y)
 	}
 }
 
@@ -317,7 +410,10 @@ render_text_with_shadow :: proc(text : ^ttf.Text, x, y : f32) {
 	// Draw text (shadow first)
 	shadow_offset :: 1
 	ttf.SetTextColor(text, 0, 0, 0, 160)
-	ttf.DrawRendererText(text, x + shadow_offset, y + shadow_offset)
+	if (!ttf.DrawRendererText(text, x + shadow_offset, y + shadow_offset)) {
+		error := sdl3.GetError()
+		panic("TTF")
+	}
 	ttf.SetTextColor(text, 255, 255, 255, 255)
 	ttf.DrawRendererText(text, x, y)
 }
@@ -644,9 +740,6 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 
 	game.background = make([][4]u8, game.canvas_size.x * game.canvas_size.y)
 
-	// Initialize background with white.
-	slice.fill(game.background, [4]u8 { 255, 255, 255, 255 })
-
 	// Create text engine.
 	game.text_engine = ttf.CreateRendererTextEngine(game.renderer)
 	assert(game.text_engine != nil)
@@ -656,35 +749,35 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 
 	tickrate := 240.0
 	game.ticktime = 1000.0 / tickrate
-	game.time = get_time()
-	game.start_time = game.time
 	game.players = make([dynamic]Player)
 	game.player_configs = make([dynamic]Player_Config)
 	game.entities = make([dynamic]Entity)
 
 	game.clock_text = ttf.CreateText(game.text_engine, font, "", 0)
 
-	append(&game.players, Player { pos = { 350.0, 250.0 }, direction_deg = 225.0, hp = 10 })
+	append(&game.players, Player {})
 	append(&game.player_configs, Player_Config { controller = .Player, brush_color = { 255, 70, 210, 255 }, left_key_scancode = .A, right_key_scancode = .D, portrait_texture = portrait1_texture })
 
-	append(&game.players, Player { pos = { 450.0, 250.0 }, direction_deg = 315.0, hp = 10 })
+	append(&game.players, Player {})
 	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 255, 200, 40, 255 }, left_key_scancode = .LEFT, right_key_scancode = .RIGHT, portrait_texture = portrait4_texture })
 
-	append(&game.players, Player { pos = { 350.0, 350.0 }, direction_deg = 135.0, hp = 10 })
+	append(&game.players, Player {})
 	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 150, 100, 220, 255 }, left_key_scancode = .J, right_key_scancode = .L, portrait_texture = portrait3_texture })
 
-	append(&game.players, Player { pos = { 450.0, 350.0 }, direction_deg = 45.0, hp = 10 })
+	append(&game.players, Player {})
 	append(&game.player_configs, Player_Config { controller = .Computer, brush_color = { 40, 200, 255, 255 }, left_key_scancode = .KP_4, right_key_scancode = .KP_6, portrait_texture = portrait2_texture })
-
-	for &player in game.players {
-		player.text = ttf.CreateText(game.text_engine, font, "", 0)
-		assert(player.text != nil)
-	}
 
 	// game.player_configs[0].brush_color = { 40, 30, 200, 255 }
 	// game.player_configs[1].brush_color = { 220, 80, 40, 255 }
 	// game.player_configs[2].brush_color = { 0, 0, 0, 255 }
 	// game.player_configs[3].brush_color = { 0, 100, 255, 255 }
+
+	for &player_config in game.player_configs {
+		player_config.text = ttf.CreateText(game.text_engine, font, "", 0)
+		assert(player_config.text != nil)
+	}
+
+	game_new(&game)
 
 	append(&game.entities, Entity{type = .ENEMY , pos = { 50.0,  50.0}, hp =  1})
 	append(&game.entities, Entity{type = .ENEMY , pos = {100.0, 100.0}, hp =  1})
@@ -699,6 +792,18 @@ load_texture_from_path :: proc(renderer : ^sdl3.Renderer, path : cstring) -> ^sd
 	texture := sdl3.CreateTextureFromSurface(renderer, surface)
 	assert(texture != nil)
 	return texture
+}
+
+game_new :: proc(game : ^Game) {
+	// Initialize background with white.
+	slice.fill(game.background, [4]u8 { 255, 255, 255, 255 })
+	game.time = get_time()
+	game.start_time = game.time
+
+	game.players[0] = Player { pos = { 350.0, 250.0 }, direction_deg = 225.0, hp = 10 }
+	game.players[1] = Player { pos = { 450.0, 250.0 }, direction_deg = 315.0, hp = 10 }
+	game.players[2] = Player { pos = { 350.0, 350.0 }, direction_deg = 135.0, hp = 10 }
+	game.players[3] = Player { pos = { 450.0, 350.0 }, direction_deg = 45.0, hp = 10 }
 }
 
 iterate_last : f64
@@ -741,47 +846,52 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	game.keyboard = keyboard_state[:num_keys]
 	game.time = time
 
-	// Running on the same thread as rendering so in the end still limited by the rendering FPS.
-	for game.dt_accumulator >= game.ticktime {
-		game.dt_accumulator -= game.ticktime
+	remaining_game_duration := get_remaining_game_duration(&game)
+	
+	if remaining_game_duration > 0 {
 
-		for _, i in game.entities {
-			update_entity(&game.entities[i], &game)
-		}
+		// Run main game logic.
+		for game.dt_accumulator >= game.ticktime {
+			game.dt_accumulator -= game.ticktime
 
-		for _, i in game.players {
-			update_player(&game.players[i], &game.player_configs[i], &game)
-		}
+			for _, i in game.entities {
+				update_entity(&game.entities[i], &game)
+			}
 
-		for i := 0; i < len(game.entities); {
-			if game.entities[i].hp <= 0 {
-				ordered_remove(&game.entities, i)
-			} else {
-				i += 1
+			for _, i in game.players {
+				update_player(&game.players[i], &game.player_configs[i], &game)
+			}
+
+			for i := 0; i < len(game.entities); {
+				if game.entities[i].hp <= 0 {
+					ordered_remove(&game.entities, i)
+				} else {
+					i += 1
+				}
 			}
 		}
-	}
 
-	// Update coverage counters.
-	for &player in game.players {
-		player.coverage_score = 0
-	}
-	for i in 0 ..< game.canvas_size.x * game.canvas_size.y {
-		pixel := game.background[i]
-		determine_player_from_pixel :: proc(game : ^Game, pixel : [4]u8) -> int {
-			for config, i in game.player_configs {
-				if config.brush_color == pixel { return i }
+		// Update coverage counters.
+		for &player in game.players {
+			player.coverage_score = 0
+		}
+		for i in 0 ..< game.canvas_size.x * game.canvas_size.y {
+			pixel := game.background[i]
+			determine_player_from_pixel :: proc(game : ^Game, pixel : [4]u8) -> int {
+				for config, i in game.player_configs {
+					if config.brush_color == pixel { return i }
+				}
+				return -1
 			}
-			return -1
+			player_index := determine_player_from_pixel(&game, pixel)
+			if player_index >= 0 {
+				game.players[player_index].coverage_score += 1
+			}
 		}
-		player_index := determine_player_from_pixel(&game, pixel)
-		if player_index >= 0 {
-			game.players[player_index].coverage_score += 1
-		}
-	}
 
-	// Update the background texture.
-	sdl3.UpdateTexture(game.background_texture, &sdl3.Rect { 0, 0, game.canvas_size.x, game.canvas_size.y }, raw_data(game.background), game.canvas_size.x*4)
+		// Update the background texture.
+		sdl3.UpdateTexture(game.background_texture, &sdl3.Rect { 0, 0, game.canvas_size.x, game.canvas_size.y }, raw_data(game.background), game.canvas_size.x*4)
+	}
 
 	// Render the main canvas.
 	renderer := game.renderer
@@ -801,6 +911,14 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 
 	// Render the sidebar.
 	render_sidebar(&game)
+
+	if remaining_game_duration <= 0 {
+		// Game has finished. Display results.
+		// Draw fullscreen semi transparent rect over the entire scene.
+		sdl3.SetRenderDrawColor(renderer, 255, 255, 255, 127)
+		sdl3.RenderFillRect(renderer, nil)
+		render_result_window(&game)
+	}
 
 	before := get_time()
 	sdl3.RenderPresent(renderer)
