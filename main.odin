@@ -49,24 +49,48 @@ duration_to_ms32 :: #force_inline proc "contextless" (duration : SDL_Duration) -
 }
 
 Game :: struct {
-	window:         ^sdl3.Window,
-	renderer:       ^sdl3.Renderer,
-	background_texture: ^sdl3.Texture,
-	background:     [][4]u8,
+	window : ^sdl3.Window,
+	renderer : ^sdl3.Renderer,
+	background_texture : ^sdl3.Texture,
+	canvas : Game_Canvas,
 	text_engine : ^ttf.TextEngine,
 	clock_text : ^ttf.Text,
-	keyboard:       []bool,
+	keyboard : []bool,
 	iterate_time : SDL_Time,
 	game_time : SDL_Duration,
 	time_per_logic_tick : SDL_Duration,
 	dt_accumulator : SDL_Duration,
 	players : [dynamic]Player,
 	player_configs : [dynamic]Player_Config,
-	entities:       [dynamic]Entity,
+	entities : [dynamic]Entity,
 	window_size : [2]i32,
 	window_size_valid : bool,
-	canvas_size : [2]i32,
 	canvas_render_size : [2]i32,
+}
+
+Game_Canvas :: struct {
+	size : [2]i32,
+	// Contains the logical canvas content. Each pixel is the 1-based
+	// player index. 0 means that the pixel is unoccupied.
+	canvas : []u8,
+	pixel_data : [][4]u8,
+}
+
+init_canvas :: proc(canvas : ^Game_Canvas, width, height : i32) {
+	size := cast(int)width * cast(int)height
+	canvas.size = { width, height }
+	if len(canvas.canvas) == size {
+		return
+	}
+	delete(canvas.canvas)
+	delete(canvas.pixel_data)
+	canvas.canvas = make([]u8, size)
+	canvas.pixel_data = make([][4]u8, size)
+}
+
+clear_canvas :: proc(canvas : ^Game_Canvas) {
+	slice.zero(canvas.canvas)
+	slice.fill(canvas.pixel_data, [4]u8 { 255, 255, 255, 255 })
 }
 
 Player :: struct {
@@ -147,7 +171,7 @@ arrow_distance_from_brush :: 20
 
 render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
 
-	entity.render_pos = entity.pos * linalg.array_cast(game.canvas_render_size, f32) / linalg.array_cast(game.canvas_size, f32)
+	entity.render_pos = entity.pos * linalg.array_cast(game.canvas_render_size, f32) / linalg.array_cast(game.canvas.size, f32)
 	entity.render_pos.y += TOPBAR_HEIGHT
 	// The shadow gets smaller when we're in the bouncing state.
 	shadow_size_factor : f32 = 1.0
@@ -193,8 +217,8 @@ render_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 }
 
 render_entity :: proc(entity: ^Entity, game: ^Game) {
-	fx := cast(f32)game.canvas_render_size.x / cast(f32)game.canvas_size.x
-	fy := cast(f32)game.canvas_render_size.y / cast(f32)game.canvas_size.y
+	fx := cast(f32)game.canvas_render_size.x / cast(f32)game.canvas.size.x
+	fy := cast(f32)game.canvas_render_size.y / cast(f32)game.canvas.size.y
 	switch entity.type {
 	case .PLAYER:
 		sdl3.SetRenderDrawColor(game.renderer, 255, 0, 255, 0)
@@ -455,75 +479,77 @@ turn_rate_deg_per_ms :: 0.18
 base_speed_units_per_ms :: 0.15
 brush_radius :: 18
 
-update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^Game) {
+update_player :: proc(game : ^Game, player_index : int) {
+	player_config := &game.player_configs[player_index]
 	if player_config.controller == .Disabled {
 		return
 	}
+	player := &game.players[player_index]
 	dt := game.time_per_logic_tick
 	// Keyboard input.
-	if entity.collision_state != .bouncing {
+	if player.collision_state != .bouncing {
 		if player_config.controller == .Player {
 			change := 0
 			if game.keyboard[player_config.left_key_scancode] { change -= 1 }
 			if game.keyboard[player_config.right_key_scancode] { change += 1 }
-			apply_directional_input(entity, change, dt)
+			apply_directional_input(player, change, dt)
 		} else if player_config.controller == .Computer {
-			update_ai_controlled_player(entity, player_config, game)
+			update_ai_controlled_player(player, player_config, game)
 		}
 	}
 	// Calculate direction vector
 	dir : [2]f32
-	direction_rad := entity.direction_deg * math.PI / 180.0
+	direction_rad := player.direction_deg * math.PI / 180.0
 	dir.x = math.cos(direction_rad)
 	dir.y = math.sin(direction_rad)
 	// Move player.
 	speed_units_per_ms : f32 = base_speed_units_per_ms
-	if entity.collision_state == .recovering {
+	if player.collision_state == .recovering {
 		speed_units_per_ms *= 0.25
 	}
-	entity.pos += dir * speed_units_per_ms * duration_to_ms32(dt)
+	player.pos += dir * speed_units_per_ms * duration_to_ms32(dt)
 	// Keep it in the map.
-	entity.pos.x = clamp(entity.pos.x, 10, cast(f32)game.canvas_size.x - 10)
-	entity.pos.y = clamp(entity.pos.y, 10, cast(f32)game.canvas_size.y - 10)
+	player.pos.x = clamp(player.pos.x, 10, cast(f32)game.canvas.size.x - 10)
+	player.pos.y = clamp(player.pos.y, 10, cast(f32)game.canvas.size.y - 10)
 	// Update collision
-	#partial switch entity.collision_state {
+	#partial switch player.collision_state {
 	case .bouncing:
 		// Continue collision.
 		collision_bounce_time_ms :: 1000.0
-		entity.collision_progress += duration_to_ms32(dt) / collision_bounce_time_ms
-		if entity.collision_progress >= 1.0 {
+		player.collision_progress += duration_to_ms32(dt) / collision_bounce_time_ms
+		if player.collision_progress >= 1.0 {
 			// Bounce has completed - go to recovery.
-			entity.collision_progress = 0
-			entity.collision_state = .recovering
+			player.collision_progress = 0
+			player.collision_state = .recovering
 		}
 	case .recovering:
 		collision_recovery_time_ms :: 2000.0
-		entity.collision_progress += duration_to_ms32(dt) / collision_recovery_time_ms
-		if entity.collision_progress >= 1.0 {
+		player.collision_progress += duration_to_ms32(dt) / collision_recovery_time_ms
+		if player.collision_progress >= 1.0 {
 			// Collision has "completed".
-			entity.collision_state = .none
+			player.collision_state = .none
 		}
 	}
 	// Check for collision with other players.
-	if entity.collision_state != .bouncing {
+	if player.collision_state != .bouncing {
 		for &candidate, i in game.players {
-			if &candidate == entity { continue }
+			if &candidate == player { continue }
 			if candidate.collision_state == .bouncing { continue } // Candidate is already colliding.
 			collision_distance_squared : f32 = 4 * brush_radius * brush_radius
-			d := candidate.pos - entity.pos
+			d := candidate.pos - player.pos
 			distance_squared := d.x * d.x + d.y * d.y
 			if distance_squared < collision_distance_squared {
 				// Activate collision.
-				entity.collision_state = .bouncing
-				entity.collision_progress = 0
+				player.collision_state = .bouncing
+				player.collision_progress = 0
 				candidate.collision_state = .bouncing
 				candidate.collision_progress = 0
 				// Immediately set the direction of both players away from the contact point.
-				entity.direction_deg = math.atan2(d.y, d.x) * 180.0 / math.PI + 180.0
-				for entity.direction_deg >= 360.0 {
-					entity.direction_deg -= 360.0
+				player.direction_deg = math.atan2(d.y, d.x) * 180.0 / math.PI + 180.0
+				for player.direction_deg >= 360.0 {
+					player.direction_deg -= 360.0
 				}
-				candidate.direction_deg = entity.direction_deg + 180.0
+				candidate.direction_deg = player.direction_deg + 180.0
 				for candidate.direction_deg >= 360.0 {
 					candidate.direction_deg -= 360.0
 				}
@@ -533,9 +559,9 @@ update_player :: proc(entity : ^Player, player_config : ^Player_Config, game : ^
 		}
 	}
 	// Paint background around the player.
-	if entity.collision_state != .bouncing {
+	if player.collision_state != .bouncing {
 		brush_color := player_config.brush_color
-		paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, brush_radius, brush_color)
+		paint_brush(game, player_index, cast(i32)player.pos.x, cast(i32)player.pos.y)
 	}
 }
 
@@ -558,7 +584,7 @@ update_ai_controlled_player :: proc(player : ^Player, player_config : ^Player_Co
 		case .towards_canvas_center:
 			// Move from the current position towards the center of the canvas,
 			// but add a bit of a random angle to it.
-			canvas_center := [2]f32 { cast(f32)game.canvas_size.x / 2.0, cast(f32)game.canvas_size.y / 2.0 }
+			canvas_center := [2]f32 { cast(f32)game.canvas.size.x / 2.0, cast(f32)game.canvas.size.y / 2.0 }
 			MAX_RANDOM_ANGLE_OFFSET :: 30.0
 			// Calculate angle towards center.
 			dir := canvas_center - player.pos
@@ -650,10 +676,8 @@ update_entity :: proc(entity: ^Entity, game: ^Game) {
 		entity.pos += entity.vel * dt
 		entity.vel -= entity.vel * 0.9999 / dt
 		// Keep it in the map
-		entity.pos.x = clamp(entity.pos.x, 0, cast(f32)game.canvas_size.x - 10)
-		entity.pos.y = clamp(entity.pos.y, 0, cast(f32)game.canvas_size.y - 10)
-		// Paint background around the player.
-		paint_brush(game.background, game.canvas_size.x, game.canvas_size.x, game.canvas_size.y, cast(i32)entity.pos.x, cast(i32)entity.pos.y, 10, [4]u8{ 255, 0, 255, 255 })
+		entity.pos.x = clamp(entity.pos.x, 0, cast(f32)game.canvas.size.x - 10)
+		entity.pos.y = clamp(entity.pos.y, 0, cast(f32)game.canvas.size.y - 10)
 	case .ENEMY:
 		// Towards player
 		player := find_entity(.PLAYER, game)
@@ -705,15 +729,37 @@ update_entity :: proc(entity: ^Entity, game: ^Game) {
 	}
 }
 
-paint_brush :: proc(pixels : [][4]u8, stride, width, height : i32, x, y, r : i32, color : [4]u8) {
+paint_brush :: proc(game : ^Game, player_index : int, x, y : i32) {
+	r : i32 = brush_radius
+	canvas_data := cast(u8)(player_index + 1)
+	pixel_data := game.player_configs[player_index].brush_color
+	width := game.canvas.size.x
+	height := game.canvas.size.y
 	for dy := -r; dy <= r; dy += 1 {
+		pixel_y := y + dy
+		if pixel_y < 0 || pixel_y >= height {
+			continue
+		}
 		for dx := -r; dx <= r; dx += 1 {
 			if (dx*dx + dy*dy <= r*r) {
 				pixel_x := x + dx
-				pixel_y := y + dy
-				if pixel_x >= 0 && pixel_x < width && pixel_y >= 0 && pixel_y < height {
-					pixels[pixel_y * stride + pixel_x] = color;
+				if pixel_x < 0 || pixel_x >= width {
+					continue
 				}
+				linear_offset := pixel_y * width + pixel_x
+				old_player := game.canvas.canvas[linear_offset]
+				if old_player == canvas_data {
+					// No change.
+					continue
+				}
+				if old_player != 0 {
+					// Subtract this pixel from the old player's score.
+					old_player_index := old_player - 1
+					game.players[old_player_index].coverage_score -= 1
+				}
+				game.canvas.canvas[linear_offset] = canvas_data
+				game.canvas.pixel_data[linear_offset] = pixel_data
+				game.players[player_index].coverage_score += 1
 			}
 		}
 	}
@@ -743,7 +789,7 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 	window_w :: DEFAULT_CANVAS_WIDTH + SIDEBAR_WIDTH
 	window_h :: TOPBAR_HEIGHT + DEFAULT_CANVAS_HEIGHT
 
-	game.canvas_size = { DEFAULT_CANVAS_WIDTH, DEFAULT_CANVAS_HEIGHT }
+	canvas_size := [2]i32 { DEFAULT_CANVAS_WIDTH, DEFAULT_CANVAS_HEIGHT }
 
 	game.window = sdl3.CreateWindow("SDL3 painters", window_w, window_h, {.RESIZABLE})
 	assert(game.window != nil)
@@ -764,10 +810,10 @@ SDL_AppInit :: proc "cdecl" (appstate : ^rawptr, argc : i32, argv : [^]cstring) 
 
 	// Create the background texture.
 	// We specifically use this pixel format so that it's compatible with odin's builtin rgba swizzle fields.
-	game.background_texture = sdl3.CreateTexture(game.renderer, .RGBA32, .STREAMING, game.canvas_size.x, game.canvas_size.y)
+	game.background_texture = sdl3.CreateTexture(game.renderer, .RGBA32, .STREAMING, canvas_size.x, canvas_size.y)
 	assert(game.background_texture != nil)
 
-	game.background = make([][4]u8, game.canvas_size.x * game.canvas_size.y)
+	init_canvas(&game.canvas, canvas_size.x, canvas_size.y)
 
 	// Create text engine.
 	game.text_engine = ttf.CreateRendererTextEngine(game.renderer)
@@ -827,7 +873,6 @@ load_texture_from_path :: proc(renderer : ^sdl3.Renderer, path : cstring) -> ^sd
 
 game_new :: proc(game : ^Game) {
 	// Initialize background with white.
-	slice.fill(game.background, [4]u8 { 255, 255, 255, 255 })
 	game.dt_accumulator = 0
 	game.game_time = 0
 
@@ -835,6 +880,8 @@ game_new :: proc(game : ^Game) {
 	game.players[1] = Player { pos = { 450.0, 250.0 }, direction_deg = 315.0, hp = 10 }
 	game.players[2] = Player { pos = { 350.0, 350.0 }, direction_deg = 135.0, hp = 10 }
 	game.players[3] = Player { pos = { 450.0, 350.0 }, direction_deg = 45.0, hp = 10 }
+
+	clear_canvas(&game.canvas)
 }
 
 SIDEBAR_PORTRAIT_WIDTH :: 112
@@ -893,7 +940,7 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 		}
 
 		for _, i in game.players {
-			update_player(&game.players[i], &game.player_configs[i], &game)
+			update_player(&game, i)
 		}
 
 		for i := 0; i < len(game.entities); {
@@ -912,27 +959,32 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	if need_update_scores {
 
 		// Update coverage counters.
-		for &player in game.players {
-			player.coverage_score = 0
-		}
-		for i in 0 ..< game.canvas_size.x * game.canvas_size.y {
-			pixel := game.background[i]
-			determine_player_from_pixel :: proc(game : ^Game, pixel : [4]u8) -> int {
-				for config, i in game.player_configs {
-					if config.brush_color == pixel { return i }
-				}
-				return -1
-			}
-			player_index := determine_player_from_pixel(&game, pixel)
-			if player_index >= 0 {
-				game.players[player_index].coverage_score += 1
-			}
-		}
+		// for &player in game.players {
+		// 	player.coverage_score = 0
+		// }
+		// for i in 0 ..< game.canvas_size.x * game.canvas_size.y {
+		// 	pixel := game.background[i]
+		// 	determine_player_from_pixel :: proc(game : ^Game, pixel : [4]u8) -> int {
+		// 		for config, i in game.player_configs {
+		// 			if config.brush_color == pixel { return i }
+		// 		}
+		// 		return -1
+		// 	}
+		// 	player_index := determine_player_from_pixel(&game, pixel)
+		// 	if player_index >= 0 {
+		// 		game.players[player_index].coverage_score += 1
+		// 	}
+		// }
 
-		statistics_record_time(.update_coverage, &statistics_sw)
+		// statistics_record_time(.update_coverage, &statistics_sw)
 
 		// Update the background texture.
-		sdl3.UpdateTexture(game.background_texture, &sdl3.Rect { 0, 0, game.canvas_size.x, game.canvas_size.y }, raw_data(game.background), game.canvas_size.x*4)
+		sdl3.UpdateTexture(
+			texture = game.background_texture,
+			rect = &sdl3.Rect { 0, 0, game.canvas.size.x, game.canvas.size.y },
+			pixels = raw_data(game.canvas.pixel_data),
+			pitch = game.canvas.size.x * 4
+		)
 		statistics_record_time(.update_background, &statistics_sw)
 	}
 
@@ -941,7 +993,7 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 
 	sdl3.SetRenderDrawColor(renderer, 0, 0, 0, 0)
 	sdl3.RenderClear(renderer)
-	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, cast(f32)game.canvas_size.x, cast(f32)game.canvas_size.y }, &sdl3.FRect { 0, TOPBAR_HEIGHT, cast(f32)game.canvas_render_size.x, cast(f32)game.canvas_render_size.y })
+	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, cast(f32)game.canvas.size.x, cast(f32)game.canvas.size.y }, &sdl3.FRect { 0, TOPBAR_HEIGHT, cast(f32)game.canvas_render_size.x, cast(f32)game.canvas_render_size.y })
 	statistics_record_time(.render_background, &statistics_sw)
 
 	for _, i in game.entities {
