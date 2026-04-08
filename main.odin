@@ -11,6 +11,7 @@ import "core:c"
 import "core:slice"
 import TIME "core:time"
 import "core:sort"
+import queue "core:container/queue"
 
 // Timestamp in SDL time (nanosecond precision).
 SDL_Time :: distinct u64
@@ -941,7 +942,7 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 	sdl3.SetRenderDrawColor(renderer, 0, 0, 0, 0)
 	sdl3.RenderClear(renderer)
 	sdl3.RenderTexture(renderer, game.background_texture, &sdl3.FRect { 0, 0, cast(f32)game.canvas_size.x, cast(f32)game.canvas_size.y }, &sdl3.FRect { 0, TOPBAR_HEIGHT, cast(f32)game.canvas_render_size.x, cast(f32)game.canvas_render_size.y })
-	statistics_record_time(.update_background, &statistics_sw)
+	statistics_record_time(.render_background, &statistics_sw)
 
 	for _, i in game.entities {
 		render_entity(&game.entities[i], &game)
@@ -967,18 +968,33 @@ SDL_AppIterate :: proc "cdecl" (appstate : rawptr) -> sdl3.AppResult {
 		statistics_record_time(.render_result_window, &statistics_sw)
 	}
 
+	statistics_render(renderer)
+	statistics_record_time(.render_statistics, &statistics_sw)
+
 	sdl3.RenderPresent(renderer)
 	statistics_record_time(.present, &statistics_sw)
-
-	statistics_counter += 1
-	if statistics_counter % 100 == 0 {
-		statistics_print()
-	}
 
 	return .CONTINUE
 }
 
-statistics_counter : int
+statistics_record_time :: proc(id : Statistic, sw : ^SDL_Time) {
+	now := get_time()
+	ms := get_duration_ms32(sw^, now)
+	sw^ = now
+	statistics_record(id, ms)
+}
+
+statistics_render :: proc(renderer : ^sdl3.Renderer) {
+	sdl3.SetRenderDrawColor(renderer, 0, 0, 0, 255)
+	for i in 0 ..< len(statistics) {
+		name := statistics[i].name
+		avg := statistics[i].sum_in_queue / cast(f32)queue.len(statistics[i].queue)
+		max := statistics[i].max
+		buf : [200]u8
+		fmt.bprintf(buf[:], "%v: Avg %.2f - Max %.2f", name, avg, max)
+		sdl3.RenderDebugText(renderer, 0, cast(f32)(i * 10), auto_cast raw_data(buf[:]))
+	}
+}
 
 SDL_AppEvent :: proc "cdecl" (appstate : rawptr, event : ^sdl3.Event) -> sdl3.AppResult {
 	context = runtime.default_context()

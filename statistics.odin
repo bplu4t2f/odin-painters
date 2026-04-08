@@ -16,6 +16,7 @@ Statistic :: enum {
 	render_players,
 	render_gui,
 	render_result_window,
+	render_statistics,
 	present,
 	event,
 }
@@ -61,19 +62,12 @@ statistics_record :: proc(id : Statistic, value : f32) {
 	}
 }
 
-statistics_record_time :: proc(id : Statistic, sw : ^SDL_Time) {
-	now := get_time()
-	ms := get_duration_ms32(sw^, now)
-	sw^ = now
-	statistics_record(id, ms)
-}
-
 statistics_print :: proc() {
 	fmt.println("Statistics:")
 	for i in 0 ..< len(statistics) {
 		name := statistics[i].name
 		avg := statistics[i].sum_in_queue / cast(f32)queue.len(statistics[i].queue)
 		max := statistics[i].max
-		fmt.printfln("  %v: Avg %.1f - Max %.1f", name, avg, max)
+		fmt.printfln("  %v: Avg %.2f - Max %.2f", name, avg, max)
 	}
 }
