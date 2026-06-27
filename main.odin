@@ -1043,7 +1043,7 @@ statistics_render :: proc(renderer : ^sdl3.Renderer) {
 		avg := statistics[i].sum_in_queue / cast(f32)queue.len(statistics[i].queue)
 		max := statistics[i].max
 		buf : [200]u8
-		fmt.bprintf(buf[:], "%v: Avg %.2f - Max %.2f", name, avg, max)
+		fmt.bprintf(buf[:], "%30v: Avg %.2f - Max %.2f", name, avg, max)
 		sdl3.RenderDebugText(renderer, 0, cast(f32)(i * 10), auto_cast raw_data(buf[:]))
 	}
 }
